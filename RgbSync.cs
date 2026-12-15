@@ -560,7 +560,7 @@ namespace RgbSync
         string TryLaunchOpenRgb()
         {
             bool running = Process.GetProcessesByName("OpenRGB").Length > 0;
-#if SCREENSHOT_TEST
+#if FAKE_NO_OPENRGB
             running = false;
 #endif
             if (running)
@@ -576,7 +576,7 @@ namespace RgbSync
                 Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "OpenRGB\\OpenRGB.exe"),
             };
             candidates.AddRange(InstalledOpenRgbPaths());
-#if SCREENSHOT_TEST
+#if FAKE_NO_OPENRGB
             candidates.Clear();   // test build: behave as if OpenRGB is not on this PC
 #endif
             string exe = candidates.FirstOrDefault(File.Exists);
@@ -815,48 +815,412 @@ namespace RgbSync
     // ------------------------------------------------------------------
     // UI
     // ------------------------------------------------------------------
-    class PreviewPanel : Panel
+    // ------------------------------------------------------------------
+    // Console-style controls (black background, outlined tiles, dark-red selection)
+    // ------------------------------------------------------------------
+    static class Theme
     {
-        public Settings S;
-        public PreviewPanel() { DoubleBuffered = true; ResizeRedraw = true; }
+        public static readonly Color Bg = Color.Black;
+        public static readonly Color HeaderBg = Color.FromArgb(14, 14, 14);
+        public static readonly Color Bar = Color.FromArgb(22, 22, 22);
+        public static readonly Color Tile = Color.FromArgb(40, 40, 40);
+        public static readonly Color TileOff = Color.FromArgb(16, 16, 16);
+        public static readonly Color Line = Color.FromArgb(62, 62, 62);
+        public static readonly Color Hover = Color.FromArgb(56, 56, 56);
+        public static readonly Color Sel = Color.FromArgb(112, 22, 22);
+        public static readonly Color SelHover = Color.FromArgb(142, 32, 32);
+        public static readonly Color Fg = Color.FromArgb(232, 232, 232);
+        public static readonly Color Dim = Color.FromArgb(130, 130, 130);
+
+        public static bool IsLight(Color c) { return c.R * 0.3 + c.G * 0.59 + c.B * 0.11 > 150; }
+    }
+
+    // Hue/saturation wheel: red at the right, going anticlockwise through yellow, green, cyan, blue, magenta.
+    class ColorWheel : Control
+    {
+        Bitmap cache;
+        double hue, sat;
+        public event Action<Color> Picked;
+
+        public ColorWheel() { DoubleBuffered = true; ResizeRedraw = true; Cursor = Cursors.Cross; }
+
+        public void SetColor(Color c)
+        {
+            double r = c.R / 255.0, g = c.G / 255.0, b = c.B / 255.0;
+            double max = Math.Max(r, Math.Max(g, b)), min = Math.Min(r, Math.Min(g, b)), d = max - min;
+            sat = max <= 0 ? 0 : d / max;
+            if (d > 0)
+            {
+                double h = max == r ? ((g - b) / d) % 6 : max == g ? (b - r) / d + 2 : (r - g) / d + 4;
+                h /= 6; if (h < 0) h += 1;
+                hue = h;
+            }
+            Invalidate();
+        }
+
+        int Diameter { get { return Math.Max(0, Math.Min(ClientSize.Width, ClientSize.Height) - 2); } }
+
+        void Build()
+        {
+            int d = Diameter;
+            if (d < 10 || (cache != null && cache.Width == d)) return;
+            if (cache != null) cache.Dispose();
+            cache = new Bitmap(d, d, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+            int[] px = new int[d * d];
+            double rad = d / 2.0;
+            for (int y = 0; y < d; y++)
+                for (int x = 0; x < d; x++)
+                {
+                    double dx = x + 0.5 - rad, dy = y + 0.5 - rad, dist = Math.Sqrt(dx * dx + dy * dy);
+                    if (dist > rad) continue;
+                    double h = Math.Atan2(-dy, dx) / (2 * Math.PI); if (h < 0) h += 1;
+                    double s = dist / rad, r, g, b;
+                    Effects.Hsv(h, out r, out g, out b);
+                    r = 1 - s * (1 - r); g = 1 - s * (1 - g); b = 1 - s * (1 - b);
+                    int a = (int)(255 * Math.Min(1, rad - dist));    // soft edge
+                    px[y * d + x] = (a << 24) | ((int)(r * 255) << 16) | ((int)(g * 255) << 8) | (int)(b * 255);
+                }
+            var data = cache.LockBits(new Rectangle(0, 0, d, d), System.Drawing.Imaging.ImageLockMode.WriteOnly, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+            Marshal.Copy(px, 0, data.Scan0, px.Length);
+            cache.UnlockBits(data);
+        }
+
+        void Origin(out int ox, out int oy) { int d = Diameter; ox = (ClientSize.Width - d) / 2; oy = (ClientSize.Height - d) / 2; }
 
         protected override void OnPaint(PaintEventArgs e)
         {
             Graphics g = e.Graphics;
-            g.Clear(Parent.BackColor);
-            if (S == null) return;
-            double time = Engine.Clock.Elapsed.TotalSeconds;
-            int w = ClientSize.Width, h = ClientSize.Height;
-            const int step = 3;
-            for (int x = 0; x < w; x += step)
-                using (SolidBrush br = new SolidBrush(Effects.At(S, (x + step / 2.0) / w, time)))
-                    g.FillRectangle(br, x, 0, step, h);
+            g.Clear(BackColor);
+            Build();
+            if (cache == null) return;
+            int ox, oy; Origin(out ox, out oy);
+            g.DrawImageUnscaled(cache, ox, oy);
+            double rad = cache.Width / 2.0, ang = hue * 2 * Math.PI;
+            int mx = (int)(ox + rad + Math.Cos(ang) * sat * rad), my = (int)(oy + rad - Math.Sin(ang) * sat * rad);
+            int m = Math.Max(6, cache.Width / 40);
+            g.DrawRectangle(Pens.Black, mx - m - 1, my - m - 1, 2 * m + 2, 2 * m + 2);
+            g.DrawRectangle(Pens.White, mx - m, my - m, 2 * m, 2 * m);
+        }
 
-            // device boundaries, so you can see which part of the wave each device gets
+        protected override void OnMouseDown(MouseEventArgs e) { base.OnMouseDown(e); if (e.Button == MouseButtons.Left) Pick(e.Location); }
+        protected override void OnMouseMove(MouseEventArgs e) { base.OnMouseMove(e); if (e.Button == MouseButtons.Left) Pick(e.Location); }
+
+        void Pick(Point p)
+        {
+            int d = Diameter; if (d < 10) return;
+            int ox, oy; Origin(out ox, out oy);
+            double rad = d / 2.0, dx = p.X - (ox + rad), dy = p.Y - (oy + rad);
+            sat = Math.Min(1, Math.Sqrt(dx * dx + dy * dy) / rad);
+            hue = Math.Atan2(-dy, dx) / (2 * Math.PI); if (hue < 0) hue += 1;
+            Invalidate();
+            double r, g, b;
+            Effects.Hsv(hue, out r, out g, out b);
+            r = 1 - sat * (1 - r); g = 1 - sat * (1 - g); b = 1 - sat * (1 - b);
+            Action<Color> h = Picked;
+            if (h != null) h(Color.FromArgb((int)Math.Round(r * 255), (int)Math.Round(g * 255), (int)Math.Round(b * 255)));
+        }
+    }
+
+    // Fader: vertical = intensity-style gradient slot with arrow markers; horizontal = filled bar with caption.
+    class Fader : Control
+    {
+        public int Minimum = 0, Maximum = 100, Step = 1;
+        public bool Vertical;
+        public string Caption = "";
+        public Func<int, string> Format = v => v.ToString();
+        public event Action ValueChanged;
+        int value;
+
+        public Fader() { DoubleBuffered = true; ResizeRedraw = true; Cursor = Cursors.Hand; }
+
+        public int Value
+        {
+            get { return value; }
+            set
+            {
+                int v = Math.Max(Minimum, Math.Min(Maximum, value));
+                if (v == this.value) return;
+                this.value = v;
+                Invalidate();
+                Action h = ValueChanged; if (h != null) h();
+            }
+        }
+
+        double Fraction { get { return Maximum == Minimum ? 0 : (value - Minimum) / (double)(Maximum - Minimum); } }
+
+        Rectangle Slot()
+        {
+            if (!Vertical) return new Rectangle(0, 0, ClientSize.Width - 1, ClientSize.Height - 1);
+            int bw = Math.Max(8, ClientSize.Width / 2), pad = Math.Max(6, ClientSize.Width / 8);
+            return new Rectangle((ClientSize.Width - bw) / 2, pad, bw, ClientSize.Height - 2 * pad);
+        }
+
+        protected override void OnEnabledChanged(EventArgs e) { base.OnEnabledChanged(e); Invalidate(); }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.Clear(BackColor);
+            Rectangle r = Slot();
+            Color fg = Enabled ? Theme.Fg : Theme.Dim;
+            if (Vertical)
+            {
+                using (LinearGradientBrush br = new LinearGradientBrush(r, Color.White, Color.Black, 90f)) g.FillRectangle(br, r);
+                using (Pen p = new Pen(Theme.Line)) g.DrawRectangle(p, r);
+                int y = r.Bottom - (int)Math.Round(Fraction * r.Height);
+                int a = Math.Max(4, r.Width / 4);
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                using (SolidBrush br = new SolidBrush(fg))
+                {
+                    g.FillPolygon(br, new[] { new Point(r.Left - a - 2, y - a), new Point(r.Left - 2, y), new Point(r.Left - a - 2, y + a) });
+                    g.FillPolygon(br, new[] { new Point(r.Right + a + 2, y - a), new Point(r.Right + 2, y), new Point(r.Right + a + 2, y + a) });
+                }
+            }
+            else
+            {
+                using (SolidBrush br = new SolidBrush(Theme.Bar)) g.FillRectangle(br, r);
+                int w = (int)Math.Round(Fraction * r.Width);
+                using (SolidBrush br = new SolidBrush(Enabled ? Color.FromArgb(78, 78, 78) : Color.FromArgb(40, 40, 40))) g.FillRectangle(br, r.X, r.Y, w, r.Height);
+                using (SolidBrush br = new SolidBrush(fg)) g.FillRectangle(br, Math.Min(r.Right - 3, r.X + w), r.Y, 3, r.Height + 1);
+                using (Pen p = new Pen(Theme.Line)) g.DrawRectangle(p, r);
+                TextRenderer.DrawText(g, Caption, Font, new Rectangle(r.X + 8, r.Y, r.Width / 2, r.Height), fg, TextFormatFlags.VerticalCenter | TextFormatFlags.Left);
+                TextRenderer.DrawText(g, Format(value), Font, new Rectangle(r.X, r.Y, r.Width - 10, r.Height), fg, TextFormatFlags.VerticalCenter | TextFormatFlags.Right);
+            }
+        }
+
+        void SetFrom(Point p)
+        {
+            Rectangle r = Slot();
+            double f = Vertical ? (r.Bottom - p.Y) / (double)r.Height : p.X / (double)r.Width;
+            f = Math.Max(0, Math.Min(1, f));
+            int v = Minimum + (int)Math.Round(f * (Maximum - Minimum) / Step) * Step;
+            Value = v;
+        }
+
+        protected override void OnMouseDown(MouseEventArgs e) { base.OnMouseDown(e); if (e.Button == MouseButtons.Left && Enabled) SetFrom(e.Location); }
+        protected override void OnMouseMove(MouseEventArgs e) { base.OnMouseMove(e); if (e.Button == MouseButtons.Left && Enabled) SetFrom(e.Location); }
+        protected override void OnMouseWheel(MouseEventArgs e) { base.OnMouseWheel(e); if (Enabled) Value += e.Delta > 0 ? Step : -Step; }
+    }
+
+    // Square button with an icon on top and a caption underneath; dark red when selected.
+    class IconButton : Control
+    {
+        public string Glyph = "", FallbackGlyph = "";
+        public string Caption = "";
+        public bool TextOnly;
+        public Action<Graphics, Rectangle> Painter;
+        bool selected, hover;
+        static Font glyphFont;
+        static bool glyphFontChecked;
+
+        public IconButton() { DoubleBuffered = true; ResizeRedraw = true; Cursor = Cursors.Hand; BackColor = Theme.Bar; }
+
+        public bool Selected { get { return selected; } set { if (selected != value) { selected = value; Invalidate(); } } }
+
+        static Font GlyphFont
+        {
+            get
+            {
+                if (!glyphFontChecked)
+                {
+                    glyphFontChecked = true;
+                    Font f = new Font("Segoe MDL2 Assets", 15F);
+                    if (f.Name == "Segoe MDL2 Assets") glyphFont = f; else f.Dispose();
+                }
+                return glyphFont;
+            }
+        }
+
+        protected override void OnMouseEnter(EventArgs e) { base.OnMouseEnter(e); hover = true; Invalidate(); }
+        protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); hover = false; Invalidate(); }
+        protected override void OnEnabledChanged(EventArgs e) { base.OnEnabledChanged(e); Invalidate(); }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            bool hot = hover && Enabled;
+            Color bg = selected ? (hot ? Theme.SelHover : Theme.Sel) : (hot ? Theme.Hover : BackColor);
+            g.Clear(bg);
+            Color fg = Enabled ? Theme.Fg : Color.FromArgb(80, 80, 80);
+            Rectangle all = ClientRectangle;
+            if (TextOnly)
+            {
+                TextRenderer.DrawText(g, Caption, Font, all, fg, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+                return;
+            }
+            int capH = Font.Height + 4;
+            Rectangle icon = new Rectangle(all.X + 4, all.Y + 4, all.Width - 8, all.Height - capH - 6);
+            if (Painter != null)
+            {
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                int s = Math.Min(icon.Width, icon.Height);
+                Painter(g, new Rectangle(icon.X + (icon.Width - s) / 2, icon.Y + (icon.Height - s) / 2, s, s));
+                g.SmoothingMode = SmoothingMode.Default;
+            }
+            else if (GlyphFont != null)
+                TextRenderer.DrawText(g, Glyph, GlyphFont, icon, fg, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+            else
+                TextRenderer.DrawText(g, FallbackGlyph, new Font("Segoe UI Symbol", 15F), icon, fg, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+            TextRenderer.DrawText(g, Caption, Font, new Rectangle(all.X, all.Bottom - capH - 2, all.Width, capH), fg, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+        }
+    }
+
+    // Colour palette tiles for the Presets tab.
+    class SwatchGrid : Control
+    {
+        public static readonly string[] Names = { "Red", "Orange", "Amber", "Yellow", "Lime", "Green", "Mint", "Cyan",
+                                                  "Sky", "Blue", "Indigo", "Purple", "Magenta", "Pink", "Warm white", "White" };
+        public static readonly Color[] Colors = {
+            Color.FromArgb(255, 0, 0), Color.FromArgb(255, 80, 0), Color.FromArgb(255, 140, 0), Color.FromArgb(255, 210, 0),
+            Color.FromArgb(140, 255, 0), Color.FromArgb(0, 255, 0), Color.FromArgb(0, 255, 120), Color.FromArgb(0, 255, 255),
+            Color.FromArgb(0, 150, 255), Color.FromArgb(0, 0, 255), Color.FromArgb(70, 0, 255), Color.FromArgb(140, 0, 255),
+            Color.FromArgb(255, 0, 255), Color.FromArgb(255, 0, 120), Color.FromArgb(255, 190, 120), Color.FromArgb(255, 255, 255) };
+        public event Action<Color> Picked;
+        public SwatchGrid() { DoubleBuffered = true; ResizeRedraw = true; Cursor = Cursors.Hand; }
+
+        Rectangle Cell(int i)
+        {
+            int gap = 4, cw = (ClientSize.Width - gap * 3) / 4, ch = (ClientSize.Height - gap * 3) / 4;
+            return new Rectangle((i % 4) * (cw + gap), (i / 4) * (ch + gap), cw, ch);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.Clear(BackColor);
+            for (int i = 0; i < Colors.Length; i++)
+            {
+                Rectangle r = Cell(i);
+                using (SolidBrush br = new SolidBrush(Theme.Tile)) g.FillRectangle(br, r);
+                int strip = Math.Max(10, r.Height / 8);
+                Rectangle sw = new Rectangle(r.X + 10, r.Y + strip + 8, r.Width - 20, r.Height - strip - 40);
+                using (SolidBrush br = new SolidBrush(Colors[i])) { g.FillRectangle(br, r.X, r.Y, r.Width, strip); g.FillRectangle(br, sw); }
+                TextRenderer.DrawText(g, (i + 1).ToString(), Font, new Point(r.X + 2, r.Y - 1), Theme.IsLight(Colors[i]) ? Color.Black : Color.White);
+                TextRenderer.DrawText(g, Names[i], Font, new Rectangle(r.X, r.Bottom - 28, r.Width, 24), Theme.Fg, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+            }
+        }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            base.OnMouseDown(e);
+            for (int i = 0; i < Colors.Length; i++)
+                if (Cell(i).Contains(e.Location)) { Action<Color> h = Picked; if (h != null) h(Colors[i]); return; }
+        }
+    }
+
+    // Numbered device tiles in wave order. The strip across the top of each tile shows its LEDs live.
+    class DeviceGrid : Control
+    {
+        public Settings S;
+        public int Columns = 5, MinRows = 5;
+        public DeviceSlot Selected;
+        public event Action SelectionChanged, ToggleRequested;
+
+        public DeviceGrid() { DoubleBuffered = true; ResizeRedraw = true; }
+
+        int Rows(int count) { return Math.Max(MinRows, (count + Columns - 1) / Columns); }
+
+        Rectangle Cell(int i, int rows)
+        {
+            int gap = 3, cw = (ClientSize.Width - gap * (Columns - 1)) / Columns, ch = (ClientSize.Height - gap * (rows - 1)) / rows;
+            return new Rectangle((i % Columns) * (cw + gap), (i / Columns) * (ch + gap), cw, ch);
+        }
+
+        List<DeviceSlot> Slots() { lock (S) return S.Devices.ToList(); }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.Clear(BackColor);
+            if (S == null) return;
+            List<DeviceSlot> slots = Slots();
+            int rows = Rows(slots.Count);
+
+            // what each enabled device is showing right now
+            Dictionary<DeviceSlot, Color[]> live = new Dictionary<DeviceSlot, Color[]>();
             List<DeviceSlot> active = Engine.ActiveSlots(S);
             int total = active.Sum(d => d.Leds), before = 0;
-            using (Pen pen = new Pen(Parent.BackColor, 2))
-                for (int k = 0; k < active.Count - 1; k++)
+            double time = Engine.Clock.Elapsed.TotalSeconds;
+            for (int k = 0; k < active.Count; k++)
+            {
+                Color[] cols = new Color[active[k].Leds];
+                for (int i = 0; i < cols.Length; i++) cols[i] = Effects.At(S, Engine.Position(S, active, k, before, total, i), time);
+                live[active[k]] = cols;
+                before += active[k].Leds;
+            }
+
+            using (Font small = new Font(Font.FontFamily, 7.5F))
+            using (Pen line = new Pen(Theme.Line))
+                for (int i = 0; i < rows * Columns; i++)
                 {
-                    before += active[k].Leds;
-                    double t = S.EqualDeviceSize ? (k + 1.0) / active.Count : (double)before / total;
-                    int x = (int)(t * w);
-                    g.DrawLine(pen, x, 0, x, h);
+                    Rectangle r = Cell(i, rows);
+                    if (i >= slots.Count)
+                    {
+                        g.DrawRectangle(line, r.X, r.Y, r.Width - 1, r.Height - 1);
+                        TextRenderer.DrawText(g, (i + 1).ToString(), small, new Point(r.X + 2, r.Y + 1), Color.FromArgb(70, 70, 70));
+                        continue;
+                    }
+                    DeviceSlot d = slots[i];
+                    bool connected = d.Index >= 0, on = connected && d.Enabled;
+                    using (SolidBrush br = new SolidBrush(on ? Theme.Tile : Theme.TileOff)) g.FillRectangle(br, r);
+
+                    int strip = Math.Max(12, r.Height / 8);
+                    Color[] cols;
+                    Color first = Color.FromArgb(45, 45, 45);
+                    if (live.TryGetValue(d, out cols) && cols.Length > 0)
+                    {
+                        // physical LED order, so a flipped device shows its wave running the other way
+                        for (int j = 0; j < cols.Length; j++)
+                        {
+                            int x0 = r.X + j * r.Width / cols.Length, x1 = r.X + (j + 1) * r.Width / cols.Length;
+                            using (SolidBrush br = new SolidBrush(cols[j])) g.FillRectangle(br, x0, r.Y, Math.Max(1, x1 - x0), strip);
+                        }
+                        first = cols[0];
+                    }
+                    else using (SolidBrush br = new SolidBrush(first)) g.FillRectangle(br, r.X, r.Y, r.Width, strip);
+
+                    TextRenderer.DrawText(g, (i + 1).ToString(), small, new Point(r.X + 2, r.Y), Theme.IsLight(first) ? Color.Black : Color.White);
+                    Rectangle body = new Rectangle(r.X + 4, r.Y + strip + 2, r.Width - 8, r.Height - strip - 22);
+                    TextRenderer.DrawText(g, d.Name, Font, body, on ? Theme.Fg : Theme.Dim,
+                        TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.WordBreak | TextFormatFlags.EndEllipsis);
+                    string sub = !connected ? "not connected" : !d.Enabled ? "OFF" : d.Leds + " LEDs" + (d.Reverse ? "  ⇄" : "");
+                    TextRenderer.DrawText(g, sub, small, new Rectangle(r.X, r.Bottom - 20, r.Width, 18), !d.Enabled && connected ? Color.FromArgb(200, 70, 70) : Theme.Dim,
+                        TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+
+                    if (d == Selected)
+                        using (Pen p = new Pen(Color.White, 2)) g.DrawRectangle(p, r.X + 1, r.Y + 1, r.Width - 2, r.Height - 2);
                 }
+        }
+
+        DeviceSlot HitTest(Point p)
+        {
+            List<DeviceSlot> slots = Slots();
+            int rows = Rows(slots.Count);
+            for (int i = 0; i < slots.Count; i++) if (Cell(i, rows).Contains(p)) return slots[i];
+            return null;
+        }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            base.OnMouseDown(e);
+            Selected = HitTest(e.Location);
+            Invalidate();
+            Action h = SelectionChanged; if (h != null) h();
+        }
+
+        protected override void OnMouseDoubleClick(MouseEventArgs e)
+        {
+            base.OnMouseDoubleClick(e);
+            if (HitTest(e.Location) != null) { Action h = ToggleRequested; if (h != null) h(); }
         }
     }
 
     class MainForm : Form
     {
-        static readonly Color Bg = Color.FromArgb(27, 40, 56);          // dark navy
-        static readonly Color Panel2 = Color.FromArgb(22, 32, 45);      // inset panels
-        static readonly Color HeaderBg = Color.FromArgb(23, 26, 33);    // top bar
-        static readonly Color BtnBg = Color.FromArgb(42, 71, 94);       // blue-tinted button
-        static readonly Color Green = Color.FromArgb(91, 140, 26);      // primary action
-        static readonly Color GreenHover = Color.FromArgb(117, 176, 34);
-        static readonly Color Fg = Color.FromArgb(199, 213, 224);
-        static readonly Color Dim = Color.FromArgb(143, 152, 160);
-        static readonly Color Accent = Color.FromArgb(103, 193, 245);
+        static readonly Color Bg = Theme.Bg;
+        static readonly Color Panel2 = Theme.Tile;
+        static readonly Color Fg = Theme.Fg;
+        static readonly Color Dim = Theme.Dim;
 
         static readonly string[] TypeNames = {
             "Motherboard", "RAM", "GPU", "Cooler", "LED strip", "Keyboard", "Mouse", "Mousemat", "Headset",
@@ -867,16 +1231,16 @@ namespace RgbSync
         readonly Settings s;
         readonly Engine engine;
         readonly bool startHidden;
-        Label status;
-        PreviewPanel preview;
-        ComboBox effectBox;
-        Button colorBtn;
-        TrackBar briBar, speedBar, waveBar;
-        Label briVal, speedVal, waveVal;
+        Label status, rgbLabel, colorBox, briLabel;
+        ColorWheel wheel;
+        SwatchGrid swatches;
+        IconButton tabWheel, tabPresets;
+        IconButton[] effectButtons;
+        Fader briFader, speedFader, waveFader;
         CheckBox revBox, equalBox, autostartBox;
-        ListView list;
+        DeviceGrid grid;
+        List<IconButton> deviceTools = new List<IconButton>();
         NotifyIcon tray;
-        bool populating;
 
         public MainForm(Settings settings, bool hidden)
         {
@@ -892,112 +1256,126 @@ namespace RgbSync
             FormBorderStyle = FormBorderStyle.FixedSingle;
             MaximizeBox = false;
             StartPosition = FormStartPosition.CenterScreen;
-            ClientSize = new Size(600, 716);
+            ClientSize = new Size(1000, 704);
             BackColor = Bg;
             ForeColor = Fg;
             Font = new Font("Segoe UI", 9F);
 
-            Label title = Lbl("RGB SYNC", 20, 12, 300);
-            title.Font = new Font("Segoe UI Semibold", 16F);
+            // ---- top bar ----
+            Label title = Lbl("RGB SYNC", 14, 8, 100);
+            title.Font = new Font("Segoe UI Semibold", 11F);
             title.ForeColor = Color.White;
-            title.Height = 34;
-            status = Lbl("Starting…", 22, 46, 560);
+            status = Lbl("Starting…", 116, 10, 870);
             status.ForeColor = Dim;
+            status.AutoEllipsis = true;
 
-            preview = new PreviewPanel { S = s, Location = new Point(22, 86), Size = new Size(556, 30) };
-            Controls.Add(preview);
+            // ---- colour: Wheel / Presets tabs ----
+            tabWheel = Tab("Wheel", 96, 46);
+            tabPresets = Tab("Presets", 248, 46);
+            tabWheel.Click += delegate { ShowPicker(true); };
+            tabPresets.Click += delegate { ShowPicker(false); };
 
-            Field("Effect", 22, 136);
-            effectBox = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Location = new Point(110, 132), Width = 200, FlatStyle = FlatStyle.Flat, BackColor = Panel2, ForeColor = Fg };
-            effectBox.Items.AddRange(Effects.Names);
-            effectBox.SelectedIndex = s.Effect;
-            effectBox.SelectedIndexChanged += delegate { s.Effect = effectBox.SelectedIndex; UpdateEnabled(); s.Save(); };
-            Controls.Add(effectBox);
+            wheel = new ColorWheel { Location = new Point(16, 90), Size = new Size(400, 400), BackColor = Bg };
+            wheel.Picked += c => SetColor(c, false);
+            Controls.Add(wheel);
+            swatches = new SwatchGrid { Location = new Point(16, 90), Size = new Size(400, 400), BackColor = Bg, Visible = false };
+            swatches.Picked += c => SetColor(c, true);
+            Controls.Add(swatches);
 
-            Field("Color", 22, 174);
-            colorBtn = FlatButton("", 110, 168, 56, 30);
-            colorBtn.BackColor = colorBtn.FlatAppearance.MouseOverBackColor = s.Color;
-            colorBtn.FlatAppearance.BorderSize = 1;
-            colorBtn.FlatAppearance.BorderColor = Panel2;
-            colorBtn.Click += delegate
+            briFader = new Fader { Vertical = true, Location = new Point(428, 84), Size = new Size(56, 410), BackColor = Bg, Value = s.Brightness };
+            briFader.Value = s.Brightness;
+            briFader.ValueChanged += delegate { s.Brightness = briFader.Value; briLabel.Text = s.Brightness + "%"; s.Save(); };
+            Controls.Add(briFader);
+            briLabel = Lbl(s.Brightness + "%", 428, 496, 56);
+            briLabel.TextAlign = ContentAlignment.MiddleCenter;
+
+            colorBox = new Label { Location = new Point(16, 504), Size = new Size(110, 18), BorderStyle = BorderStyle.None };
+            Controls.Add(colorBox);
+            rgbLabel = Lbl("", 142, 502, 270);
+
+            // ---- effects row ----
+            string[] effNames = { "Static", "Rainbow", "Cycle", "Breathe", "Off" };
+            effectButtons = new IconButton[effNames.Length];
+            for (int i = 0; i < effNames.Length; i++)
             {
-                using (ColorDialog dlg = new ColorDialog { Color = s.Color, FullOpen = true })
-                    if (dlg.ShowDialog(this) == DialogResult.OK) SetColor(dlg.Color);
-            };
-            Color[] presets = {
-                Color.FromArgb(255, 0, 0), Color.FromArgb(255, 80, 0), Color.FromArgb(255, 200, 0), Color.FromArgb(0, 255, 40),
-                Color.FromArgb(0, 255, 220), Color.FromArgb(0, 0, 255), Color.FromArgb(130, 0, 255), Color.FromArgb(255, 0, 160),
-                Color.FromArgb(255, 255, 255) };
-            for (int i = 0; i < presets.Length; i++)
-            {
-                Color pc = presets[i];
-                Button b = FlatButton("", 180 + i * 30, 172, 22, 22);
-                b.BackColor = pc;
-                b.FlatAppearance.MouseOverBackColor = pc;
-                b.FlatAppearance.BorderSize = 1;
-                b.FlatAppearance.BorderColor = Panel2;
-                b.Click += delegate { SetColor(pc); };
+                int eff = i;
+                IconButton b = new IconButton { Caption = effNames[i], Location = new Point(12 + i * 95, 534), Size = new Size(93, 62) };
+                b.Click += delegate { SetEffect(eff); };
+                effectButtons[i] = b;
+                Controls.Add(b);
             }
+            effectButtons[Effects.Static].Painter = (g, r) =>
+            {
+                using (SolidBrush br = new SolidBrush(s.Color)) g.FillRectangle(br, r.X + 4, r.Y + 4, r.Width - 8, r.Height - 8);
+                g.DrawRectangle(Pens.Gray, r.X + 4, r.Y + 4, r.Width - 8, r.Height - 8);
+            };
+            effectButtons[Effects.Rainbow].Painter = (g, r) =>
+            {
+                for (int x = 0; x < r.Width; x++)
+                {
+                    double t = x / (double)r.Width, rr, gg, bb;
+                    Effects.Hsv(t, out rr, out gg, out bb);
+                    int y = r.Y + r.Height / 2 + (int)(Math.Sin(t * Math.PI * 2) * r.Height / 4);
+                    using (SolidBrush br = new SolidBrush(Color.FromArgb((int)(rr * 255), (int)(gg * 255), (int)(bb * 255))))
+                        g.FillRectangle(br, r.X + x, y - 3, 1, 7);
+                }
+            };
+            effectButtons[Effects.Spectrum].Painter = (g, r) =>
+            {
+                for (int a = 0; a < 360; a += 15)
+                {
+                    double rr, gg, bb;
+                    Effects.Hsv(a / 360.0, out rr, out gg, out bb);
+                    using (SolidBrush br = new SolidBrush(Color.FromArgb((int)(rr * 255), (int)(gg * 255), (int)(bb * 255))))
+                        g.FillPie(br, r.X + 4, r.Y + 4, r.Width - 8, r.Height - 8, -a, 16);
+                }
+            };
+            effectButtons[Effects.Breathing].Painter = (g, r) =>
+            {
+                for (int k = 3; k >= 1; k--)
+                {
+                    int inset = 4 + (3 - k) * r.Width / 8;
+                    using (SolidBrush br = new SolidBrush(Color.FromArgb(70 * (4 - k), s.Color)))
+                        g.FillEllipse(br, r.X + inset, r.Y + inset, r.Width - 2 * inset, r.Height - 2 * inset);
+                }
+            };
+            effectButtons[Effects.Off].Glyph = "";
+            effectButtons[Effects.Off].FallbackGlyph = "⏻";
 
-            briBar = Slider("Brightness", 214, 0, 100, s.Brightness, out briVal);
-            briBar.ValueChanged += delegate { s.Brightness = briBar.Value; briVal.Text = s.Brightness + "%"; s.Save(); };
-            briVal.Text = s.Brightness + "%";
-            speedBar = Slider("Speed", 252, 1, 100, s.Speed, out speedVal);
-            speedBar.ValueChanged += delegate { s.Speed = speedBar.Value; speedVal.Text = s.Speed.ToString(); s.Save(); };
-            speedVal.Text = s.Speed.ToString();
-            waveBar = Slider("Rainbows", 290, 1, 6, s.WaveCount, out waveVal);
-            waveBar.ValueChanged += delegate { s.WaveCount = waveBar.Value; waveVal.Text = "× " + s.WaveCount; s.Save(); };
-            waveVal.Text = "× " + s.WaveCount;
-
-            revBox = Check("Reverse wave direction", 110, 328, s.ReverseDirection);
+            speedFader = new Fader { Caption = "SPEED", Minimum = 1, Maximum = 100, Location = new Point(12, 606), Size = new Size(472, 28), BackColor = Bg };
+            speedFader.Value = s.Speed;
+            speedFader.ValueChanged += delegate { s.Speed = speedFader.Value; s.Save(); };
+            Controls.Add(speedFader);
+            waveFader = new Fader { Caption = "RAINBOWS", Minimum = 1, Maximum = 6, Location = new Point(12, 640), Size = new Size(472, 28), BackColor = Bg, Format = v => "× " + v };
+            waveFader.Value = s.WaveCount;
+            waveFader.ValueChanged += delegate { s.WaveCount = waveFader.Value; s.Save(); };
+            Controls.Add(waveFader);
+            revBox = Check("Reverse direction", 12, 676, s.ReverseDirection);
             revBox.CheckedChanged += delegate { s.ReverseDirection = revBox.Checked; s.Save(); };
-            equalBox = Check("Give each device an equal share of the wave", 290, 328, s.EqualDeviceSize);
+            equalBox = Check("Equal share of the wave per device", 180, 676, s.EqualDeviceSize);
             equalBox.CheckedChanged += delegate { s.EqualDeviceSize = equalBox.Checked; s.Save(); };
 
-            Label devTitle = Lbl("DEVICES", 22, 370, 200);
-            devTitle.Font = new Font("Segoe UI Semibold", 10F);
-            devTitle.ForeColor = Color.White;
-            Label devHint = Lbl("Order the list the way the devices sit around your case — the wave travels top to bottom. Untick a device to leave it alone.", 22, 396, 556);
-            devHint.ForeColor = Dim;
-            devHint.Height = 36;
+            // ---- devices: toolbar + tile grid ----
+            Tool("", "←", "Earlier", 0, true).Click += delegate { MoveSelected(-1); };
+            Tool("", "→", "Later", 1, true).Click += delegate { MoveSelected(1); };
+            Tool("", "⇄", "Flip", 2, true).Click += delegate { Flip(); };
+            Tool("", "⏻", "On / Off", 3, true).Click += delegate { ToggleSelected(); };
+            Tool("", "◐", "Calibrate", 4, true).Click += delegate { Calibrate(); };
+            Tool("", "#", "LED setup", 5, true).Click += delegate { EditLedCounts(); };
+            Tool("", "↻", "Rescan", 6, false).Click += delegate { engine.Rescan(); };
+            Tool("", "✕", "Forget", 7, false).Click += delegate { ForgetMissing(); };
 
-            list = new ListView
-            {
-                View = View.Details, CheckBoxes = true, FullRowSelect = true, HideSelection = false, MultiSelect = false,
-                HeaderStyle = ColumnHeaderStyle.Nonclickable, BorderStyle = BorderStyle.None,
-                BackColor = Panel2, ForeColor = Fg, Location = new Point(22, 436), Size = new Size(440, 230), OwnerDraw = true
-            };
-            list.Columns.Add("Device", 230);
-            list.Columns.Add("Type", 90);
-            list.Columns.Add("LEDs", 45);
-            list.Columns.Add("Direction", 70);
-            list.DrawColumnHeader += (o, e) =>
-            {
-                using (SolidBrush br = new SolidBrush(HeaderBg)) e.Graphics.FillRectangle(br, e.Bounds);
-                TextRenderer.DrawText(e.Graphics, e.Header.Text, list.Font, new Rectangle(e.Bounds.X + 4, e.Bounds.Y, e.Bounds.Width - 4, e.Bounds.Height), Dim, TextFormatFlags.VerticalCenter | TextFormatFlags.Left);
-            };
-            list.DrawItem += (o, e) => { e.DrawDefault = true; };
-            list.DrawSubItem += (o, e) => { e.DrawDefault = true; };
-            list.ItemChecked += (o, e) =>
-            {
-                if (populating) return;
-                DeviceSlot slot = (DeviceSlot)e.Item.Tag;
-                lock (s) slot.Enabled = e.Item.Checked;
-                s.Save();
-            };
-            Controls.Add(list);
+            grid = new DeviceGrid { S = s, Location = new Point(512, 116), Size = new Size(476, 500), BackColor = Bg };
+            grid.SelectionChanged += UpdateTools;
+            grid.ToggleRequested += ToggleSelected;
+            Controls.Add(grid);
+            Label hint = Lbl("Tiles are in wave order: the rainbow travels 1 → 2 → 3 … around your case. Click a tile to select it, double-click to turn it on or off. The strip on each tile shows its LEDs live.", 512, 622, 476);
+            hint.ForeColor = Dim;
+            hint.Height = 48;
 
-            FlatButton("▲  Move up", 474, 436, 104, 30).Click += delegate { MoveSelected(-1); };
-            FlatButton("▼  Move down", 474, 470, 104, 30).Click += delegate { MoveSelected(1); };
-            FlatButton("⇄  Flip device", 474, 504, 104, 30).Click += delegate { Flip(); };
-            FlatButton("◐  Calibrate…", 474, 538, 104, 30).Click += delegate { Calibrate(); };
-            FlatButton("#  LED setup…", 474, 572, 104, 30).Click += delegate { EditLedCounts(); };
-            FlatButton("↻  Rescan", 474, 606, 104, 30).Click += delegate { engine.Rescan(); };
-            FlatButton("Forget missing", 474, 640, 104, 26).Click += delegate { ForgetMissing(); };
-
-            autostartBox = Check("Start with Windows (in the tray)", 22, 682, IsAutostart());
+            autostartBox = Check("Start with Windows (in the tray)", 512, 676, IsAutostart());
             autostartBox.CheckedChanged += delegate { SetAutostart(autostartBox.Checked); };
-            CheckBox gammaBox = Check("Color correction (match LEDs to screen colors)", 260, 682, s.ColorCorrection);
+            CheckBox gammaBox = Check("Color correction", 760, 676, s.ColorCorrection);
             gammaBox.CheckedChanged += delegate { s.ColorCorrection = gammaBox.Checked; s.Save(); };
 
             tray = new NotifyIcon { Icon = Program.AppIcon, Text = "RGB Sync", Visible = true };
@@ -1008,8 +1386,8 @@ namespace RgbSync
             tray.ContextMenu = menu;
             tray.DoubleClick += delegate { ShowFromTray(); };
 
-            System.Windows.Forms.Timer anim = new System.Windows.Forms.Timer { Interval = 33 };
-            anim.Tick += delegate { if (Visible && WindowState != FormWindowState.Minimized) preview.Invalidate(); };
+            System.Windows.Forms.Timer anim = new System.Windows.Forms.Timer { Interval = 40 };
+            anim.Tick += delegate { if (Visible && WindowState != FormWindowState.Minimized) grid.Invalidate(); };
             anim.Start();
 
             ResumeLayout(false);
@@ -1017,9 +1395,10 @@ namespace RgbSync
             engine.Status += msg => Ui(delegate { status.Text = msg; tray.Text = Truncate("RGB Sync — " + msg, 63); });
             engine.DevicesChanged += () => Ui(RefreshList);
             engine.OpenRgbMissing += () => Ui(OfferOpenRgbInstall);
+            ShowPicker(true);
+            ShowColor();
+            SetEffect(s.Effect);
             RefreshList();
-            UpdateEnabled();
-            ActiveControl = list;   // no bright selection highlight on the effect box at startup
 
             if (startHidden) { WindowState = FormWindowState.Minimized; ShowInTaskbar = false; }
         }
@@ -1070,80 +1449,96 @@ namespace RgbSync
 
         static string Truncate(string t, int n) { return t.Length <= n ? t : t.Substring(0, n - 1) + "…"; }
 
-        void SetColor(Color c)
+        // ---- colour and effect ----
+        void ShowPicker(bool wheelTab)
+        {
+            wheel.Visible = wheelTab;
+            swatches.Visible = !wheelTab;
+            tabWheel.Selected = wheelTab;
+            tabPresets.Selected = !wheelTab;
+        }
+
+        void SetColor(Color c, bool moveWheel)
         {
             s.Color = Color.FromArgb(c.R, c.G, c.B);
-            colorBtn.BackColor = colorBtn.FlatAppearance.MouseOverBackColor = s.Color;
-            if (s.Effect != Effects.Static && s.Effect != Effects.Breathing) effectBox.SelectedIndex = Effects.Static;
+            if (moveWheel) wheel.SetColor(s.Color);
+            if (s.Effect != Effects.Static && s.Effect != Effects.Breathing) SetEffect(Effects.Static);
+            ShowColor();
             s.Save();
         }
 
-        void UpdateEnabled()
+        void ShowColor()
         {
-            int e = s.Effect;
-            colorBtn.Enabled = e == Effects.Static || e == Effects.Breathing;
-            speedBar.Enabled = Effects.IsAnimated(e);
-            waveBar.Enabled = revBox.Enabled = e == Effects.Rainbow;
+            wheel.SetColor(s.Color);
+            colorBox.BackColor = s.Color;
+            rgbLabel.Text = "R: " + s.Color.R + "     G: " + s.Color.G + "     B: " + s.Color.B;
+            effectButtons[Effects.Static].Invalidate();
+            effectButtons[Effects.Breathing].Invalidate();
         }
 
+        void SetEffect(int effect)
+        {
+            s.Effect = effect;
+            for (int i = 0; i < effectButtons.Length; i++) effectButtons[i].Selected = i == effect;
+            speedFader.Enabled = Effects.IsAnimated(effect);
+            waveFader.Enabled = revBox.Enabled = effect == Effects.Rainbow;
+            s.Save();
+        }
+
+        // ---- devices ----
         void RefreshList()
         {
-            populating = true;
-            int sel = list.SelectedIndices.Count > 0 ? list.SelectedIndices[0] : -1;
-            list.BeginUpdate();
-            list.Items.Clear();
-            lock (s)
-                foreach (DeviceSlot d in s.Devices)
-                {
-                    bool live = d.Index >= 0;
-                    ListViewItem it = new ListViewItem(live ? d.Name : d.Name + "  (not connected)");
-                    it.Checked = d.Enabled;
-                    it.Tag = d;
-                    it.SubItems.Add(live ? TypeName(d.Type) : "");
-                    it.SubItems.Add(live ? d.Leds.ToString() : "");
-                    it.SubItems.Add(d.Reverse ? "Reversed" : "Normal");
-                    if (!live) it.ForeColor = Dim;
-                    list.Items.Add(it);
-                }
-            if (sel >= 0 && sel < list.Items.Count) list.Items[sel].Selected = true;
-            list.EndUpdate();
-            populating = false;
+            if (grid.Selected != null)
+                lock (s) if (!s.Devices.Contains(grid.Selected)) grid.Selected = null;
+            grid.Invalidate();
+            UpdateTools();
+        }
+
+        void UpdateTools()
+        {
+            foreach (IconButton b in deviceTools) b.Enabled = grid.Selected != null;
         }
 
         void MoveSelected(int delta)
         {
-            if (list.SelectedIndices.Count == 0) return;
-            int i = list.SelectedIndices[0], j = i + delta;
+            DeviceSlot d = grid.Selected;
+            if (d == null) return;
             lock (s)
             {
-                if (j < 0 || j >= s.Devices.Count) return;
-                DeviceSlot t = s.Devices[i]; s.Devices[i] = s.Devices[j]; s.Devices[j] = t;
+                int i = s.Devices.IndexOf(d), j = i + delta;
+                if (i < 0 || j < 0 || j >= s.Devices.Count) return;
+                s.Devices[i] = s.Devices[j]; s.Devices[j] = d;
             }
-            list.Items[i].Selected = false;
-            RefreshList();
-            list.Items[j].Selected = true;
-            list.Items[j].EnsureVisible();
-            list.Focus();
+            grid.Invalidate();
             s.Save();
         }
 
         void Flip()
         {
-            if (list.SelectedIndices.Count == 0) return;
-            DeviceSlot d = (DeviceSlot)list.SelectedItems[0].Tag;
+            DeviceSlot d = grid.Selected;
+            if (d == null) return;
             lock (s) d.Reverse = !d.Reverse;
-            RefreshList();
+            grid.Invalidate();
+            s.Save();
+        }
+
+        void ToggleSelected()
+        {
+            DeviceSlot d = grid.Selected;
+            if (d == null) return;
+            lock (s) d.Enabled = !d.Enabled;
+            grid.Invalidate();
             s.Save();
         }
 
         void Calibrate()
         {
-            if (list.SelectedItems.Count == 0)
+            if (grid.Selected == null)
             {
-                MessageBox.Show(this, "Select a device in the list first.", "Calibrate");
+                MessageBox.Show(this, "Click a device tile first.", "Calibrate");
                 return;
             }
-            DeviceSlot d = (DeviceSlot)list.SelectedItems[0].Tag;
+            DeviceSlot d = grid.Selected;
             using (Form f = new Form())
             {
                 f.AutoScaleDimensions = new SizeF(96F, 96F);
@@ -1213,12 +1608,12 @@ namespace RgbSync
 
         void EditLedCounts()
         {
-            if (list.SelectedItems.Count == 0)
+            if (grid.Selected == null)
             {
-                MessageBox.Show(this, "Select a device in the list first.", "LED count");
+                MessageBox.Show(this, "Click a device tile first.", "LED count");
                 return;
             }
-            DeviceSlot d = (DeviceSlot)list.SelectedItems[0].Tag;
+            DeviceSlot d = grid.Selected;
             List<ZoneInfo> zones;
             lock (s) zones = d.Zones;
             if (d.Index < 0 || zones.Count == 0)
@@ -1381,44 +1776,49 @@ namespace RgbSync
             return l;
         }
 
+        // Dialog buttons: dark red for the main action, dark grey otherwise.
         static void StyleButton(Button b, bool primary)
         {
             b.FlatStyle = FlatStyle.Flat;
             b.Cursor = Cursors.Hand;
-            b.FlatAppearance.BorderSize = 0;
-            b.BackColor = primary ? Green : BtnBg;
-            b.ForeColor = primary ? Color.White : Accent;
-            b.FlatAppearance.MouseOverBackColor = primary ? GreenHover : Accent;
-            b.FlatAppearance.MouseDownBackColor = primary ? Green : Color.FromArgb(80, 160, 210);
-            if (!primary)
-            {
-                b.MouseEnter += delegate { b.ForeColor = Color.White; };
-                b.MouseLeave += delegate { b.ForeColor = Accent; };
-            }
+            b.FlatAppearance.BorderSize = 1;
+            b.FlatAppearance.BorderColor = Theme.Line;
+            b.BackColor = primary ? Theme.Sel : Theme.Tile;
+            b.ForeColor = Theme.Fg;
+            b.FlatAppearance.MouseOverBackColor = primary ? Theme.SelHover : Theme.Hover;
+            b.FlatAppearance.MouseDownBackColor = primary ? Theme.Sel : Theme.Tile;
         }
 
-        Label Field(string text, int x, int y)
+        IconButton Tab(string text, int x, int y)
         {
-            Label l = Lbl(text.ToUpperInvariant(), x, y, 86);
-            l.ForeColor = Dim;
-            l.Font = new Font("Segoe UI Semibold", 8F);
-            return l;
+            IconButton t = new IconButton { TextOnly = true, Caption = text, Location = new Point(x, y), Size = new Size(150, 34), BackColor = Theme.Bar };
+            Controls.Add(t);
+            return t;
+        }
+
+        IconButton Tool(string glyph, string fallback, string caption, int slot, bool needsDevice)
+        {
+            IconButton b = new IconButton { Glyph = glyph, FallbackGlyph = fallback, Caption = caption, BackColor = Bg,
+                                            Location = new Point(512 + slot * 60, 46), Size = new Size(58, 62) };
+            Controls.Add(b);
+            if (needsDevice) deviceTools.Add(b);
+            return b;
         }
 
         protected override void OnPaintBackground(PaintEventArgs e)
         {
             base.OnPaintBackground(e);
-            // dark top bar behind the title and status, like a launcher header
-            int h = (status.Bottom + preview.Top) / 2;
-            using (SolidBrush br = new SolidBrush(HeaderBg)) e.Graphics.FillRectangle(br, 0, 0, ClientSize.Width, h);
-        }
-
-        Button FlatButton(string text, int x, int y, int w, int h)
-        {
-            Button b = new Button { Text = text, Location = new Point(x, y), Size = new Size(w, h) };
-            StyleButton(b, false);
-            Controls.Add(b);
-            return b;
+            int top = status.Bottom + 6;
+            using (SolidBrush br = new SolidBrush(Theme.HeaderBg)) e.Graphics.FillRectangle(br, 0, 0, ClientSize.Width, top);
+            using (Pen p = new Pen(Theme.Line))
+            {
+                e.Graphics.DrawLine(p, 0, top, ClientSize.Width, top);
+                int x = grid.Left - (grid.Left - briFader.Right) / 2;          // divider between colour and devices
+                e.Graphics.DrawLine(p, x, top, x, ClientSize.Height);
+            }
+            // strip behind the effect buttons
+            Rectangle row = Rectangle.FromLTRB(0, effectButtons[0].Top - 4, grid.Left - (grid.Left - briFader.Right) / 2, effectButtons[0].Bottom + 4);
+            using (SolidBrush br = new SolidBrush(Theme.Bar)) e.Graphics.FillRectangle(br, row);
         }
 
         CheckBox Check(string text, int x, int y, bool value)
@@ -1426,19 +1826,6 @@ namespace RgbSync
             CheckBox c = new CheckBox { Text = text, Location = new Point(x, y), AutoSize = true, Checked = value, ForeColor = Fg, FlatStyle = FlatStyle.Flat };
             Controls.Add(c);
             return c;
-        }
-
-        TrackBar Slider(string label, int y, int min, int max, int value, out Label valueLabel)
-        {
-            Field(label, 22, y + 6);
-            TrackBar t = new TrackBar
-            {
-                Minimum = min, Maximum = max, Value = Math.Max(min, Math.Min(max, value)), TickStyle = TickStyle.None,
-                AutoSize = false, Location = new Point(104, y), Size = new Size(400, 30), BackColor = Bg
-            };
-            Controls.Add(t);
-            valueLabel = Lbl("", 512, y + 4, 66);
-            return t;
         }
     }
 
@@ -1495,7 +1882,12 @@ namespace RgbSync
                 Application.SetCompatibleTextRenderingDefault(false);
                 AppIcon = MakeIcon();
                 bool hidden = args.Any(a => a == "--minimized");
-                Application.Run(new MainForm(Settings.Load(), hidden));
+                Settings settings = Settings.Load();
+#if SCREENSHOT_TEST
+                // test build: show saved devices as connected, without talking to any hardware
+                for (int i = 0; i < settings.Devices.Count; i++) { settings.Devices[i].Index = i; settings.Devices[i].Leds = 12 + 6 * i; settings.Devices[i].Type = i; }
+#endif
+                Application.Run(new MainForm(settings, hidden));
             }
         }
     }

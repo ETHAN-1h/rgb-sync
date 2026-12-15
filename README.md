@@ -21,10 +21,13 @@ The first time OpenRGB's server starts, Windows Firewall may ask about network a
 
 ## Using it
 
-- **Effect** — static color, rainbow wave, spectrum cycle, breathing or off, with brightness and speed.
-- **Devices** — tick the devices to control. For the rainbow wave, use *Move up/down* to order them the way they sit around your case, and *Flip device* if one runs backwards.
-- **LED setup…** — fan and ARGB channels can't detect what's plugged in. Set the total number of LEDs on each channel (e.g. Corsair SP Elite = 8 per fan, LL = 16, QL = 34). If red and green look swapped on a strip, set its color order to **GRB**.
-- **Calibrate…** — shows white everywhere so you can tone down a channel on a device whose white looks tinted.
+The window is laid out like a lighting console: colour on the left, devices on the right.
+
+- **Colour** — pick on the **Wheel** (click or drag) or from the **Presets** tiles. The tall fader next to the wheel is brightness.
+- **Effects** — Static, Rainbow, Cycle, Breathe or Off, with **Speed** and **Rainbows** faders underneath.
+- **Devices** — each device is a numbered tile, and the strip across its top shows its LEDs live. The rainbow wave travels through the tiles in number order, so use **Earlier / Later** to put them in the order they sit around your case, and **Flip** if one runs backwards. Double-click a tile (or use **On / Off**) to leave a device alone.
+- **LED setup** — fan and ARGB channels can't detect what's plugged in. Set the total number of LEDs on each channel (e.g. Corsair SP Elite = 8 per fan, LL = 16, QL = 34). If red and green look swapped on a strip, set its color order to **GRB**.
+- **Calibrate** — shows white everywhere so you can tone down a channel on a device whose white looks tinted.
 - **Color correction** — on by default; makes the LEDs match the colors you pick on screen.
 - **Start with Windows** — launches minimized to the tray.
 

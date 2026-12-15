@@ -2,6 +2,16 @@
 
 Version numbers follow [Semantic Versioning](https://semver.org): MAJOR.MINOR.PATCH.
 
+## [1.2.0] - 2026-12-16
+
+New lighting-console style window.
+
+- Black console look: top status bar, dark-red selected tabs and buttons, outlined tiles.
+- Big colour wheel (click or drag to pick) with a vertical brightness fader, plus a Presets tab of 16 colour tiles. Shows the R/G/B values of the current colour.
+- Effect buttons with icons (Static, Rainbow, Cycle, Breathe, Off) and Speed/Rainbows faders.
+- Devices are now numbered tiles in wave order, each with a strip across the top showing its LEDs live. Click a tile to select it, double-click to turn it on or off.
+- Device toolbar: Earlier, Later, Flip, On/Off, Calibrate, LED setup, Rescan, Forget.
+
 ## [1.1.1] - 2026-12-15
 
 - **Fixes the "virus detected" download warning in 1.1.0.** Windows Defender's machine-learning check (Trojan:Win32/Wacatac.B!ml) flagged 1.1.0 because it carried OpenRGB packed inside the exe. OpenRGB is no longer packed in; the exe is small again and scans clean.
