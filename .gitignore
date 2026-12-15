@@ -5,3 +5,6 @@
 # Per-machine settings and logs (contain device serials and paths)
 RgbSync.ini
 RgbSync.log
+
+# Build scratch (OpenRGB staging and zip)
+obj/

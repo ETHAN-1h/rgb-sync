@@ -8,7 +8,10 @@ Set-Location $PSScriptRoot
 function Invoke-Git { git @args; if ($LASTEXITCODE -ne 0) { throw "git $($args -join ' ') failed" } }
 
 if ($Version -notmatch '^\d+\.\d+\.\d+$') { throw "Use a version like 1.2.0" }
-if (Get-Process RgbSync -ErrorAction SilentlyContinue) { throw "Close RGB Sync first (tray icon > Exit) so the exe can be rebuilt" }
+$here = Join-Path $PSScriptRoot 'RgbSync.exe'
+if (Get-Process RgbSync -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $here }) {
+    throw "Close the RGB Sync running from this folder first (tray icon > Exit) so the exe can be rebuilt"
+}
 if (git tag -l "v$Version") { throw "v$Version has already been released" }
 
 $dirty = git status --porcelain | Where-Object { $_ -notmatch 'CHANGELOG\.md$' }
@@ -41,7 +44,7 @@ Invoke-Git push origin "v$Version"
 
 $notesFile = Join-Path $env:TEMP "rgbsync-notes-$Version.md"
 [IO.File]::WriteAllText($notesFile, $notes, (New-Object Text.UTF8Encoding $false))
-gh release create "v$Version" "RgbSync.exe" --title "RGB Sync v$Version" --notes-file $notesFile
+gh release create "v$Version" "RgbSync.exe" "licenses\OpenRGB-GPL-2.0.txt" --title "RGB Sync v$Version" --notes-file $notesFile
 if ($LASTEXITCODE -ne 0) { throw "gh release create failed" }
 Remove-Item $notesFile
 Write-Host "Released v$Version"

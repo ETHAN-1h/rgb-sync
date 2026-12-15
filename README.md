@@ -6,13 +6,15 @@ It drives the hardware through [OpenRGB](https://openrgb.org), so it works with 
 
 ## Download
 
-Get `RgbSync.exe` from the [Releases](../../releases) page. No installer — put it in a folder of its own and run it. Settings are saved next to the exe.
+Get **`RgbSync.exe`** from the [latest release](../../releases/latest) (under *Assets* — not the "Source code" links). No installer: put it in a folder of its own and run it. Settings are saved next to the exe.
+
+Windows may say "Windows protected your PC" because the exe isn't code-signed: click **More info → Run anyway**.
 
 ## Requirements
 
-- Windows 10 or 11
-- [OpenRGB](https://openrgb.org) installed (RGB Sync starts it in the background for you)
-- Close other RGB software (Signal RGB, iCUE, Armoury Crate, Mystic Light, Polychrome…) — they fight over the same hardware and cause flicker
+- Windows 10 or 11 — nothing else. OpenRGB is built into the exe: if it isn't installed, RGB Sync unpacks its own copy to `%LOCALAPPDATA%\RgbSync` on first run and starts it in the background. An installed OpenRGB is used instead if there is one.
+- Close other RGB software (Signal RGB, iCUE, Armoury Crate, Mystic Light, Polychrome…) — they fight over the same hardware and cause flicker.
+- RAM lighting and some motherboards are reached over SMBus, which needs OpenRGB's kernel driver ([PawnIO](https://pawnio.eu)) installed and the app run as administrator. USB devices (fan/LED controllers, most motherboards' ARGB, keyboards, mice) and most GPUs work without it.
 
 The first time OpenRGB's server starts, Windows Firewall may ask about network access. Choose **Cancel** — RGB Sync only connects from the same PC.
 
@@ -32,6 +34,12 @@ No SDK needed — it builds with the C# compiler that ships with Windows (.NET F
 ```powershell
 .\build.ps1
 ```
+
+If OpenRGB is installed in `C:\Program Files\OpenRGB`, the build puts a copy of it inside the exe (use `-OpenRgbDir` to point somewhere else). Without it, the exe still builds but needs OpenRGB installed to run.
+
+## License notes
+
+OpenRGB is GPL-2.0 software by its authors; see [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
 
 ## Releasing a new version
 

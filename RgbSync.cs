@@ -572,7 +572,19 @@ namespace RgbSync
             };
             string exe = candidates.FirstOrDefault(File.Exists);
             if (exe == null)
-                return "OpenRGB isn't running and wasn't found. Install it from openrgb.org.";
+            {
+                // No OpenRGB on this PC: use the copy built into RgbSync.exe
+                if (!HasBundledOpenRgb())
+                    return "OpenRGB isn't running and wasn't found. Install it from openrgb.org.";
+                Say("Unpacking the built-in OpenRGB (first run only)…");
+                try { exe = UnpackBundledOpenRgb(); }
+                catch (Exception ex)
+                {
+                    Log("Could not unpack OpenRGB: " + ex);
+                    triedLaunch = false;
+                    return "Couldn't unpack the built-in OpenRGB: " + ex.Message;
+                }
+            }
             try
             {
                 ProcessStartInfo psi = new ProcessStartInfo(exe, "--server --startminimized");
@@ -586,6 +598,43 @@ namespace RgbSync
             {
                 Log("Could not start OpenRGB: " + ex.Message);
                 return "Couldn't start OpenRGB: " + ex.Message;
+            }
+        }
+
+        // ---- OpenRGB built into the exe (embedded resource "OpenRGB.zip", added by build.ps1) ----
+        const string BundleResource = "OpenRGB.zip";
+
+        public static bool HasBundledOpenRgb()
+        {
+            using (Stream rs = typeof(Engine).Assembly.GetManifestResourceStream(BundleResource))
+                return rs != null;
+        }
+
+        // Unpacks to %LOCALAPPDATA%\RgbSync\OpenRGB-<size> once, and returns the path of OpenRGB.exe.
+        public static string UnpackBundledOpenRgb()
+        {
+            using (Stream rs = typeof(Engine).Assembly.GetManifestResourceStream(BundleResource))
+            {
+                if (rs == null) throw new FileNotFoundException("this build has no OpenRGB inside it");
+                string root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "RgbSync");
+                string dir = Path.Combine(root, "OpenRGB-" + rs.Length);
+                string exe = Path.Combine(dir, "OpenRGB.exe");
+                if (File.Exists(exe)) return exe;
+
+                string tmp = dir + ".unpacking";
+                if (Directory.Exists(tmp)) Directory.Delete(tmp, true);
+                Directory.CreateDirectory(tmp);
+                using (System.IO.Compression.ZipArchive zip = new System.IO.Compression.ZipArchive(rs, System.IO.Compression.ZipArchiveMode.Read))
+                    System.IO.Compression.ZipFileExtensions.ExtractToDirectory(zip, tmp);
+                if (Directory.Exists(dir)) Directory.Delete(dir, true);
+                Directory.Move(tmp, dir);
+                Log("Unpacked built-in OpenRGB to " + dir);
+
+                // remove copies left by older versions of RGB Sync
+                foreach (string old in Directory.GetDirectories(root, "OpenRGB-*"))
+                    if (!string.Equals(old, dir, StringComparison.OrdinalIgnoreCase))
+                        try { Directory.Delete(old, true); } catch { }
+                return exe;
             }
         }
 
@@ -804,11 +853,15 @@ namespace RgbSync
 
     class MainForm : Form
     {
-        static readonly Color Bg = Color.FromArgb(22, 22, 26);
-        static readonly Color Panel2 = Color.FromArgb(34, 34, 40);
-        static readonly Color Fg = Color.FromArgb(235, 235, 240);
-        static readonly Color Dim = Color.FromArgb(140, 140, 150);
-        static readonly Color Accent = Color.FromArgb(90, 120, 255);
+        static readonly Color Bg = Color.FromArgb(27, 40, 56);          // dark navy
+        static readonly Color Panel2 = Color.FromArgb(22, 32, 45);      // inset panels
+        static readonly Color HeaderBg = Color.FromArgb(23, 26, 33);    // top bar
+        static readonly Color BtnBg = Color.FromArgb(42, 71, 94);       // blue-tinted button
+        static readonly Color Green = Color.FromArgb(91, 140, 26);      // primary action
+        static readonly Color GreenHover = Color.FromArgb(117, 176, 34);
+        static readonly Color Fg = Color.FromArgb(199, 213, 224);
+        static readonly Color Dim = Color.FromArgb(143, 152, 160);
+        static readonly Color Accent = Color.FromArgb(103, 193, 245);
 
         static readonly string[] TypeNames = {
             "Motherboard", "RAM", "GPU", "Cooler", "LED strip", "Keyboard", "Mouse", "Mousemat", "Headset",
@@ -849,25 +902,28 @@ namespace RgbSync
             ForeColor = Fg;
             Font = new Font("Segoe UI", 9F);
 
-            Label title = Lbl("RGB Sync", 20, 14, 300);
+            Label title = Lbl("RGB SYNC", 20, 12, 300);
             title.Font = new Font("Segoe UI Semibold", 16F);
+            title.ForeColor = Color.White;
             title.Height = 34;
-            status = Lbl("Starting…", 22, 50, 560);
+            status = Lbl("Starting…", 22, 46, 560);
             status.ForeColor = Dim;
 
-            preview = new PreviewPanel { S = s, Location = new Point(22, 80), Size = new Size(556, 34) };
+            preview = new PreviewPanel { S = s, Location = new Point(22, 86), Size = new Size(556, 30) };
             Controls.Add(preview);
 
-            Lbl("Effect", 22, 136, 80);
+            Field("Effect", 22, 136);
             effectBox = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Location = new Point(110, 132), Width = 200, FlatStyle = FlatStyle.Flat, BackColor = Panel2, ForeColor = Fg };
             effectBox.Items.AddRange(Effects.Names);
             effectBox.SelectedIndex = s.Effect;
             effectBox.SelectedIndexChanged += delegate { s.Effect = effectBox.SelectedIndex; UpdateEnabled(); s.Save(); };
             Controls.Add(effectBox);
 
-            Lbl("Color", 22, 174, 80);
+            Field("Color", 22, 174);
             colorBtn = FlatButton("", 110, 168, 56, 30);
-            colorBtn.BackColor = s.Color;
+            colorBtn.BackColor = colorBtn.FlatAppearance.MouseOverBackColor = s.Color;
+            colorBtn.FlatAppearance.BorderSize = 1;
+            colorBtn.FlatAppearance.BorderColor = Panel2;
             colorBtn.Click += delegate
             {
                 using (ColorDialog dlg = new ColorDialog { Color = s.Color, FullOpen = true })
@@ -882,6 +938,9 @@ namespace RgbSync
                 Color pc = presets[i];
                 Button b = FlatButton("", 180 + i * 30, 172, 22, 22);
                 b.BackColor = pc;
+                b.FlatAppearance.MouseOverBackColor = pc;
+                b.FlatAppearance.BorderSize = 1;
+                b.FlatAppearance.BorderColor = Panel2;
                 b.Click += delegate { SetColor(pc); };
             }
 
@@ -900,8 +959,9 @@ namespace RgbSync
             equalBox = Check("Give each device an equal share of the wave", 290, 328, s.EqualDeviceSize);
             equalBox.CheckedChanged += delegate { s.EqualDeviceSize = equalBox.Checked; s.Save(); };
 
-            Label devTitle = Lbl("Devices", 22, 370, 200);
-            devTitle.Font = new Font("Segoe UI Semibold", 11F);
+            Label devTitle = Lbl("DEVICES", 22, 370, 200);
+            devTitle.Font = new Font("Segoe UI Semibold", 10F);
+            devTitle.ForeColor = Color.White;
             Label devHint = Lbl("Order the list the way the devices sit around your case — the wave travels top to bottom. Untick a device to leave it alone.", 22, 396, 556);
             devHint.ForeColor = Dim;
             devHint.Height = 36;
@@ -918,7 +978,7 @@ namespace RgbSync
             list.Columns.Add("Direction", 70);
             list.DrawColumnHeader += (o, e) =>
             {
-                using (SolidBrush br = new SolidBrush(Bg)) e.Graphics.FillRectangle(br, e.Bounds);
+                using (SolidBrush br = new SolidBrush(HeaderBg)) e.Graphics.FillRectangle(br, e.Bounds);
                 TextRenderer.DrawText(e.Graphics, e.Header.Text, list.Font, new Rectangle(e.Bounds.X + 4, e.Bounds.Y, e.Bounds.Width - 4, e.Bounds.Height), Dim, TextFormatFlags.VerticalCenter | TextFormatFlags.Left);
             };
             list.DrawItem += (o, e) => { e.DrawDefault = true; };
@@ -963,6 +1023,7 @@ namespace RgbSync
             engine.DevicesChanged += () => Ui(RefreshList);
             RefreshList();
             UpdateEnabled();
+            ActiveControl = list;   // no bright selection highlight on the effect box at startup
 
             if (startHidden) { WindowState = FormWindowState.Minimized; ShowInTaskbar = false; }
         }
@@ -1016,7 +1077,7 @@ namespace RgbSync
         void SetColor(Color c)
         {
             s.Color = Color.FromArgb(c.R, c.G, c.B);
-            colorBtn.BackColor = s.Color;
+            colorBtn.BackColor = colorBtn.FlatAppearance.MouseOverBackColor = s.Color;
             if (s.Effect != Effects.Static && s.Effect != Effects.Breathing) effectBox.SelectedIndex = Effects.Static;
             s.Save();
         }
@@ -1138,9 +1199,11 @@ namespace RgbSync
                 whiteBox.CheckedChanged += delegate { engine.ShowWhite = whiteBox.Checked; };
                 f.Controls.Add(whiteBox);
 
-                Button reset = new Button { Text = "Reset", Location = new Point(250, 226), Size = new Size(84, 30), FlatStyle = FlatStyle.Flat, BackColor = Panel2 };
+                Button reset = new Button { Text = "Reset", Location = new Point(250, 226), Size = new Size(84, 30) };
+                StyleButton(reset, false);
                 reset.Click += delegate { foreach (TrackBar t in bars) t.Value = 100; };
-                Button done = new Button { Text = "Done", Location = new Point(340, 226), Size = new Size(84, 30), FlatStyle = FlatStyle.Flat, BackColor = Accent, DialogResult = DialogResult.OK };
+                Button done = new Button { Text = "Done", Location = new Point(340, 226), Size = new Size(84, 30), DialogResult = DialogResult.OK };
+                StyleButton(done, true);
                 f.Controls.Add(reset);
                 f.Controls.Add(done);
                 f.AcceptButton = done;
@@ -1225,8 +1288,10 @@ namespace RgbSync
                 }
 
                 y += 12;
-                Button cancel = new Button { Text = "Cancel", Location = new Point(270, y), Size = new Size(84, 30), FlatStyle = FlatStyle.Flat, BackColor = Panel2, DialogResult = DialogResult.Cancel };
-                Button apply = new Button { Text = "Apply", Location = new Point(360, y), Size = new Size(84, 30), FlatStyle = FlatStyle.Flat, BackColor = Accent, DialogResult = DialogResult.OK };
+                Button cancel = new Button { Text = "Cancel", Location = new Point(270, y), Size = new Size(84, 30), DialogResult = DialogResult.Cancel };
+                StyleButton(cancel, false);
+                Button apply = new Button { Text = "Apply", Location = new Point(360, y), Size = new Size(84, 30), DialogResult = DialogResult.OK };
+                StyleButton(apply, true);
                 f.Controls.Add(cancel);
                 f.Controls.Add(apply);
                 f.AcceptButton = apply;
@@ -1285,11 +1350,42 @@ namespace RgbSync
             return l;
         }
 
+        static void StyleButton(Button b, bool primary)
+        {
+            b.FlatStyle = FlatStyle.Flat;
+            b.Cursor = Cursors.Hand;
+            b.FlatAppearance.BorderSize = 0;
+            b.BackColor = primary ? Green : BtnBg;
+            b.ForeColor = primary ? Color.White : Accent;
+            b.FlatAppearance.MouseOverBackColor = primary ? GreenHover : Accent;
+            b.FlatAppearance.MouseDownBackColor = primary ? Green : Color.FromArgb(80, 160, 210);
+            if (!primary)
+            {
+                b.MouseEnter += delegate { b.ForeColor = Color.White; };
+                b.MouseLeave += delegate { b.ForeColor = Accent; };
+            }
+        }
+
+        Label Field(string text, int x, int y)
+        {
+            Label l = Lbl(text.ToUpperInvariant(), x, y, 86);
+            l.ForeColor = Dim;
+            l.Font = new Font("Segoe UI Semibold", 8F);
+            return l;
+        }
+
+        protected override void OnPaintBackground(PaintEventArgs e)
+        {
+            base.OnPaintBackground(e);
+            // dark top bar behind the title and status, like a launcher header
+            int h = (status.Bottom + preview.Top) / 2;
+            using (SolidBrush br = new SolidBrush(HeaderBg)) e.Graphics.FillRectangle(br, 0, 0, ClientSize.Width, h);
+        }
+
         Button FlatButton(string text, int x, int y, int w, int h)
         {
-            Button b = new Button { Text = text, Location = new Point(x, y), Size = new Size(w, h), FlatStyle = FlatStyle.Flat, BackColor = Panel2, ForeColor = Fg, Cursor = Cursors.Hand };
-            b.FlatAppearance.BorderColor = Color.FromArgb(70, 70, 80);
-            b.FlatAppearance.MouseOverBackColor = Color.FromArgb(55, 55, 66);
+            Button b = new Button { Text = text, Location = new Point(x, y), Size = new Size(w, h) };
+            StyleButton(b, false);
             Controls.Add(b);
             return b;
         }
@@ -1303,7 +1399,7 @@ namespace RgbSync
 
         TrackBar Slider(string label, int y, int min, int max, int value, out Label valueLabel)
         {
-            Lbl(label, 22, y + 4, 86);
+            Field(label, 22, y + 6);
             TrackBar t = new TrackBar
             {
                 Minimum = min, Maximum = max, Value = Math.Max(min, Math.Min(max, value)), TickStyle = TickStyle.None,
@@ -1349,8 +1445,26 @@ namespace RgbSync
         [STAThread]
         static void Main(string[] args)
         {
+            if (args.Any(a => a == "--unpack-openrgb"))
+            {
+                // Troubleshooting: unpack the built-in OpenRGB and show where it went.
+                bool quiet = args.Any(a => a == "--quiet");
+                string msg;
+                try { msg = "Built-in OpenRGB is at:\n" + Engine.UnpackBundledOpenRgb(); Environment.ExitCode = 0; }
+                catch (Exception ex) { msg = "Couldn't unpack OpenRGB: " + ex.Message; Environment.ExitCode = 1; }
+                Engine.Log(msg.Replace("\n", " "));
+                if (!quiet) MessageBox.Show(msg, "RGB Sync");
+                return;
+            }
+
             bool created;
-            using (Mutex m = new Mutex(true, "RgbSync-single-instance", out created))
+            using (Mutex m = new Mutex(true,
+#if SCREENSHOT_TEST
+                "RgbSync-screenshot-test",
+#else
+                "RgbSync-single-instance",
+#endif
+                out created))
             {
                 if (!created)
                 {

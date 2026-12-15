@@ -2,6 +2,12 @@
 
 Version numbers follow [Semantic Versioning](https://semver.org): MAJOR.MINOR.PATCH.
 
+## [1.1.0] - 2026-12-15
+
+- **Works on any PC with just the exe.** OpenRGB is now built into `RgbSync.exe`. If OpenRGB isn't installed, the app unpacks its own copy on first run (to `%LOCALAPPDATA%\RgbSync`) and starts it automatically. An installed OpenRGB is still used if there is one.
+- New look: dark navy theme with a header bar, blue buttons and green confirm buttons.
+- The release script no longer refuses to run when a copy of RGB Sync is open from a different folder.
+
 ## [1.0.0] - 2026-12-15
 
 First release.
