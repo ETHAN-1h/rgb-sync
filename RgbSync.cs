@@ -17,9 +17,9 @@ using Microsoft.Win32;
 
 [assembly: System.Reflection.AssemblyTitle("RGB Sync")]
 [assembly: System.Reflection.AssemblyProduct("RGB Sync")]
-[assembly: System.Reflection.AssemblyVersion("1.0.0.0")]
-[assembly: System.Reflection.AssemblyFileVersion("1.0.0.0")]
-[assembly: System.Reflection.AssemblyInformationalVersion("1.0.0")]
+[assembly: System.Reflection.AssemblyVersion("1.1.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.1.0.0")]
+[assembly: System.Reflection.AssemblyInformationalVersion("1.1.0")]
 
 namespace RgbSync
 {
@@ -1413,7 +1413,7 @@ namespace RgbSync
 
     static class Program
     {
-        public const string Version = "1.0.0";   // kept in step with the assembly attributes by release.ps1
+        public const string Version = "1.1.0";   // kept in step with the assembly attributes by release.ps1
         public static Icon AppIcon;
 
         [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
