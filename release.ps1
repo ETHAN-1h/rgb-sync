@@ -8,6 +8,7 @@ Set-Location $PSScriptRoot
 function Invoke-Git { git @args; if ($LASTEXITCODE -ne 0) { throw "git $($args -join ' ') failed" } }
 
 if ($Version -notmatch '^\d+\.\d+\.\d+$') { throw "Use a version like 1.2.0" }
+if (Get-Process RgbSync -ErrorAction SilentlyContinue) { throw "Close RGB Sync first (tray icon > Exit) so the exe can be rebuilt" }
 if (git tag -l "v$Version") { throw "v$Version has already been released" }
 
 $dirty = git status --porcelain | Where-Object { $_ -notmatch 'CHANGELOG\.md$' }
