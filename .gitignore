@@ -1,0 +1,7 @@
+# Build output (published as a GitHub release instead)
+*.exe
+*.pdb
+
+# Per-machine settings and logs (contain device serials and paths)
+RgbSync.ini
+RgbSync.log
