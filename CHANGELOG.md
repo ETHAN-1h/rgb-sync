@@ -2,9 +2,16 @@
 
 Version numbers follow [Semantic Versioning](https://semver.org): MAJOR.MINOR.PATCH.
 
+## [1.1.1] - 2026-12-15
+
+- **Fixes the "virus detected" download warning in 1.1.0.** Windows Defender's machine-learning check (Trojan:Win32/Wacatac.B!ml) flagged 1.1.0 because it carried OpenRGB packed inside the exe. OpenRGB is no longer packed in; the exe is small again and scans clean.
+- If OpenRGB isn't installed, RGB Sync now asks to install it (with winget, Windows' package manager), or opens the download page if that doesn't work. It starts OpenRGB by itself once it's installed.
+- Finds OpenRGB wherever its installer put it, not only in Program Files.
+- The release script checks the exe with Windows Defender before publishing.
+
 ## [1.1.0] - 2026-12-15
 
-- **Works on any PC with just the exe.** OpenRGB is now built into `RgbSync.exe`. If OpenRGB isn't installed, the app unpacks its own copy on first run (to `%LOCALAPPDATA%\RgbSync`) and starts it automatically. An installed OpenRGB is still used if there is one.
+- OpenRGB built into the exe (withdrawn in 1.1.1: it triggered a false virus warning).
 - New look: dark navy theme with a header bar, blue buttons and green confirm buttons.
 - The release script no longer refuses to run when a copy of RGB Sync is open from a different folder.
 

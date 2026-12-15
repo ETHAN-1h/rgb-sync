@@ -35,6 +35,17 @@ $src = $src -replace 'public const string Version = "[\d.]+";', "public const st
 
 .\build.ps1
 
+# Don't publish anything Windows Defender objects to (it would block people's downloads).
+$mp = Join-Path $env:ProgramFiles 'Windows Defender\MpCmdRun.exe'
+if (Test-Path $mp) {
+    $scan = & $mp -Scan -ScanType 3 -File (Join-Path $PSScriptRoot 'RgbSync.exe') -DisableRemediation
+    if ($LASTEXITCODE -ne 0) {
+        git checkout -- RgbSync.cs
+        throw "Windows Defender flagged the new RgbSync.exe - not releasing.`n$($scan -join "`n")"
+    }
+    Write-Host "Windows Defender scan: clean"
+}
+
 Invoke-Git add RgbSync.cs CHANGELOG.md
 git diff --cached --quiet
 if ($LASTEXITCODE -ne 0) { Invoke-Git commit -m "Release v$Version" }
@@ -44,7 +55,7 @@ Invoke-Git push origin "v$Version"
 
 $notesFile = Join-Path $env:TEMP "rgbsync-notes-$Version.md"
 [IO.File]::WriteAllText($notesFile, $notes, (New-Object Text.UTF8Encoding $false))
-gh release create "v$Version" "RgbSync.exe" "licenses\OpenRGB-GPL-2.0.txt" --title "RGB Sync v$Version" --notes-file $notesFile
+gh release create "v$Version" "RgbSync.exe" --title "RGB Sync v$Version" --notes-file $notesFile
 if ($LASTEXITCODE -ne 0) { throw "gh release create failed" }
 Remove-Item $notesFile
 Write-Host "Released v$Version"

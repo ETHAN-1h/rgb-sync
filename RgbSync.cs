@@ -472,9 +472,10 @@ namespace RgbSync
         readonly Settings s;
         public event Action<string> Status;
         public event Action DevicesChanged;
+        public event Action OpenRgbMissing;   // raised once when OpenRGB is neither running nor found
         volatile bool stop, rescan = true;
         Thread thread;
-        bool triedLaunch;
+        bool triedLaunch, askedToInstall;
         readonly Dictionary<int, byte[]> lastSent = new Dictionary<int, byte[]>();
         readonly Dictionary<int, double> lastSentAt = new Dictionary<int, double>();
 
@@ -559,31 +560,35 @@ namespace RgbSync
         string TryLaunchOpenRgb()
         {
             bool running = Process.GetProcessesByName("OpenRGB").Length > 0;
+#if SCREENSHOT_TEST
+            running = false;
+#endif
             if (running)
                 return "OpenRGB is open but its SDK server is off. In OpenRGB: SDK Server tab → Start Server.";
             if (triedLaunch)
                 return "Waiting for OpenRGB to start its SDK server…";
             triedLaunch = true;
-            string[] candidates = {
-                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "OpenRGB\\OpenRGB.exe"),
-                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "OpenRGB\\OpenRGB.exe"),
+            List<string> candidates = new List<string> {
+                // a portable OpenRGB folder placed next to RgbSync.exe comes first
                 Path.Combine(Application.StartupPath, "OpenRGB\\OpenRGB.exe"),
                 Path.Combine(Application.StartupPath, "OpenRGB.exe"),
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "OpenRGB\\OpenRGB.exe"),
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "OpenRGB\\OpenRGB.exe"),
             };
+            candidates.AddRange(InstalledOpenRgbPaths());
+#if SCREENSHOT_TEST
+            candidates.Clear();   // test build: behave as if OpenRGB is not on this PC
+#endif
             string exe = candidates.FirstOrDefault(File.Exists);
             if (exe == null)
             {
-                // No OpenRGB on this PC: use the copy built into RgbSync.exe
-                if (!HasBundledOpenRgb())
-                    return "OpenRGB isn't running and wasn't found. Install it from openrgb.org.";
-                Say("Unpacking the built-in OpenRGB (first run only)…");
-                try { exe = UnpackBundledOpenRgb(); }
-                catch (Exception ex)
+                triedLaunch = false;   // keep checking, so a fresh install is picked up
+                if (!askedToInstall)
                 {
-                    Log("Could not unpack OpenRGB: " + ex);
-                    triedLaunch = false;
-                    return "Couldn't unpack the built-in OpenRGB: " + ex.Message;
+                    askedToInstall = true;
+                    Action h = OpenRgbMissing; if (h != null) h();
                 }
+                return "OpenRGB wasn't found. Install it from openrgb.org (or keep the OpenRGB folder next to RgbSync.exe).";
             }
             try
             {
@@ -601,41 +606,31 @@ namespace RgbSync
             }
         }
 
-        // ---- OpenRGB built into the exe (embedded resource "OpenRGB.zip", added by build.ps1) ----
-        const string BundleResource = "OpenRGB.zip";
-
-        public static bool HasBundledOpenRgb()
+        // Where Windows' "installed apps" list says OpenRGB lives (covers installs outside Program Files).
+        static IEnumerable<string> InstalledOpenRgbPaths()
         {
-            using (Stream rs = typeof(Engine).Assembly.GetManifestResourceStream(BundleResource))
-                return rs != null;
-        }
-
-        // Unpacks to %LOCALAPPDATA%\RgbSync\OpenRGB-<size> once, and returns the path of OpenRGB.exe.
-        public static string UnpackBundledOpenRgb()
-        {
-            using (Stream rs = typeof(Engine).Assembly.GetManifestResourceStream(BundleResource))
-            {
-                if (rs == null) throw new FileNotFoundException("this build has no OpenRGB inside it");
-                string root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "RgbSync");
-                string dir = Path.Combine(root, "OpenRGB-" + rs.Length);
-                string exe = Path.Combine(dir, "OpenRGB.exe");
-                if (File.Exists(exe)) return exe;
-
-                string tmp = dir + ".unpacking";
-                if (Directory.Exists(tmp)) Directory.Delete(tmp, true);
-                Directory.CreateDirectory(tmp);
-                using (System.IO.Compression.ZipArchive zip = new System.IO.Compression.ZipArchive(rs, System.IO.Compression.ZipArchiveMode.Read))
-                    System.IO.Compression.ZipFileExtensions.ExtractToDirectory(zip, tmp);
-                if (Directory.Exists(dir)) Directory.Delete(dir, true);
-                Directory.Move(tmp, dir);
-                Log("Unpacked built-in OpenRGB to " + dir);
-
-                // remove copies left by older versions of RGB Sync
-                foreach (string old in Directory.GetDirectories(root, "OpenRGB-*"))
-                    if (!string.Equals(old, dir, StringComparison.OrdinalIgnoreCase))
-                        try { Directory.Delete(old, true); } catch { }
-                return exe;
-            }
+            List<string> found = new List<string>();
+            string[] roots = { @"Software\Microsoft\Windows\CurrentVersion\Uninstall", @"Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall" };
+            foreach (RegistryKey hive in new[] { Registry.LocalMachine, Registry.CurrentUser })
+                foreach (string root in roots)
+                    try
+                    {
+                        using (RegistryKey k = hive.OpenSubKey(root))
+                        {
+                            if (k == null) continue;
+                            foreach (string name in k.GetSubKeyNames())
+                                using (RegistryKey app = k.OpenSubKey(name))
+                                {
+                                    if (app == null) continue;
+                                    string display = app.GetValue("DisplayName") as string;
+                                    string loc = app.GetValue("InstallLocation") as string;
+                                    if (display != null && display.Trim().Equals("OpenRGB", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrEmpty(loc))
+                                        found.Add(Path.Combine(loc.Trim('"'), "OpenRGB.exe"));
+                                }
+                        }
+                    }
+                    catch { }
+            return found;
         }
 
         void MarkAllMissing()
@@ -1021,6 +1016,7 @@ namespace RgbSync
 
             engine.Status += msg => Ui(delegate { status.Text = msg; tray.Text = Truncate("RGB Sync — " + msg, 63); });
             engine.DevicesChanged += () => Ui(RefreshList);
+            engine.OpenRgbMissing += () => Ui(OfferOpenRgbInstall);
             RefreshList();
             UpdateEnabled();
             ActiveControl = list;   // no bright selection highlight on the effect box at startup
@@ -1315,6 +1311,41 @@ namespace RgbSync
             engine.Rescan();
         }
 
+        // OpenRGB isn't on this PC: offer to install it with winget (Windows' package manager),
+        // falling back to the download page. RGB Sync notices the new install by itself.
+        void OfferOpenRgbInstall()
+        {
+            if (!Visible) ShowFromTray();
+            DialogResult r = MessageBox.Show(this,
+                "RGB Sync uses the free program OpenRGB to talk to your lights, and it isn't installed on this PC.\n\n" +
+                "Install OpenRGB now?\n\nA window will show the progress, and Windows will ask you to approve the installer.",
+                "Install OpenRGB", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+            if (r != DialogResult.Yes) return;
+
+            status.Text = "Installing OpenRGB…";
+            Thread t = new Thread(() =>
+            {
+                int code = -1;
+                try
+                {
+                    ProcessStartInfo psi = new ProcessStartInfo("winget", "install --id OpenRGB.OpenRGB --exact --source winget");
+                    psi.UseShellExecute = true;   // visible console so the user can follow (and answer) it
+                    using (Process p = Process.Start(psi)) { p.WaitForExit(); code = p.ExitCode; }
+                }
+                catch (Exception ex) { Engine.Log("winget could not run: " + ex.Message); }
+                Engine.Log("winget install OpenRGB.OpenRGB exit code " + code);
+                Ui(delegate
+                {
+                    if (code == 0) { status.Text = "OpenRGB installed — starting it…"; return; }
+                    if (MessageBox.Show(this, "OpenRGB couldn't be installed automatically.\n\nOpen the OpenRGB download page instead?",
+                            "Install OpenRGB", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) == DialogResult.Yes)
+                        try { Process.Start(new ProcessStartInfo("https://openrgb.org") { UseShellExecute = true }); } catch { }
+                });
+            });
+            t.IsBackground = true;
+            t.Start();
+        }
+
         void ForgetMissing()
         {
             lock (s) s.Devices.RemoveAll(d => d.Index < 0);
@@ -1445,18 +1476,6 @@ namespace RgbSync
         [STAThread]
         static void Main(string[] args)
         {
-            if (args.Any(a => a == "--unpack-openrgb"))
-            {
-                // Troubleshooting: unpack the built-in OpenRGB and show where it went.
-                bool quiet = args.Any(a => a == "--quiet");
-                string msg;
-                try { msg = "Built-in OpenRGB is at:\n" + Engine.UnpackBundledOpenRgb(); Environment.ExitCode = 0; }
-                catch (Exception ex) { msg = "Couldn't unpack OpenRGB: " + ex.Message; Environment.ExitCode = 1; }
-                Engine.Log(msg.Replace("\n", " "));
-                if (!quiet) MessageBox.Show(msg, "RGB Sync");
-                return;
-            }
-
             bool created;
             using (Mutex m = new Mutex(true,
 #if SCREENSHOT_TEST
