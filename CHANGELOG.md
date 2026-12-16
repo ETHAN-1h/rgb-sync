@@ -2,6 +2,12 @@
 
 Version numbers follow [Semantic Versioning](https://semver.org): MAJOR.MINOR.PATCH.
 
+## [1.2.1] - 2026-12-16
+
+- **Fixes the motherboard lights staying dark on ASRock boards.** The current OpenRGB ignores the colour-streaming mode (Direct) on ASRock's USB RGB controller, so RGB Sync now drives ASRock motherboards through their Static mode instead.
+- No flicker on those lights: for Rainbow, Cycle and Breathing the motherboard runs its own matching effect at RGB Sync's speed and brightness, so it fades smoothly (it isn't exactly in step with the other devices). A static colour is sent once instead of every 2 seconds.
+- LED setup has a new **Control mode** setting per device (Automatic, Direct or Static). If a device stays dark, try Static.
+
 ## [1.2.0] - 2026-12-16
 
 New lighting-console style window.
