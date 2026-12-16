@@ -36,7 +36,20 @@ namespace RgbSync
         public string Location = "";
         public int LedCount;
         public List<ZoneInfo> Zones = new List<ZoneInfo>();
+        // Modes as OpenRGB described them, raw, so one can be sent back unchanged with UpdateMode.
+        public List<string> ModeNames = new List<string>();
+        public List<byte[]> ModeData = new List<byte[]>();
+        public List<ModeLayout> ModeLayouts = new List<ModeLayout>();
+        public int FindMode(string name) { return ModeNames.FindIndex(m => string.Equals(m, name, StringComparison.OrdinalIgnoreCase)); }
         public string Key { get { return Name + "|" + Serial + "|" + Location; } }
+    }
+
+    // Where the editable fields of a mode sit inside its raw bytes (-1 = not present).
+    class ModeLayout
+    {
+        public int SpeedOff = -1, SpeedMin, SpeedMax;
+        public int BrightOff = -1, BrightMin, BrightMax;
+        public int ColorsOff = -1, ColorCount;
     }
 
     class ZoneInfo
@@ -57,6 +70,8 @@ namespace RgbSync
         public uint U32() { Need(4); uint v = BitConverter.ToUInt32(b, pos); pos += 4; return v; }
         public int I32() { Need(4); int v = BitConverter.ToInt32(b, pos); pos += 4; return v; }
         public void Skip(long n) { Need(n); pos += (int)n; }
+        public int Pos { get { return pos; } }
+        public byte[] Slice(int from) { byte[] r = new byte[pos - from]; Buffer.BlockCopy(b, from, r, 0, r.Length); return r; }
         public string Str()
         {
             int len = U16();
@@ -78,6 +93,7 @@ namespace RgbSync
         const uint DEVICE_LIST_UPDATED = 100;
         const uint RGBCONTROLLER_UPDATELEDS = 1050;
         const uint RGBCONTROLLER_SETCUSTOMMODE = 1100;
+        const uint RGBCONTROLLER_UPDATEMODE = 1101;
         const uint RGBCONTROLLER_RESIZEZONE = 1000;
 
         TcpClient tcp;
@@ -200,16 +216,22 @@ namespace RgbSync
             p.I32();                         // active mode
             for (int m = 0; m < modes; m++)
             {
-                p.Str();                     // name
+                int modeStart = p.Pos;
+                ModeLayout ml = new ModeLayout();
+                d.ModeNames.Add(p.Str());    // name
                 p.I32(); p.U32();            // value, flags
-                p.U32(); p.U32();            // speed min/max
-                if (Protocol >= 3) { p.U32(); p.U32(); }   // brightness min/max
+                ml.SpeedMin = (int)p.U32(); ml.SpeedMax = (int)p.U32();
+                if (Protocol >= 3) { ml.BrightMin = (int)p.U32(); ml.BrightMax = (int)p.U32(); }
                 p.U32(); p.U32();            // colors min/max
+                ml.SpeedOff = p.Pos - modeStart;
                 p.U32();                     // speed
-                if (Protocol >= 3) p.U32();  // brightness
+                if (Protocol >= 3) { ml.BrightOff = p.Pos - modeStart; p.U32(); }
                 p.U32(); p.U32();            // direction, color mode
                 int cols = p.U16();
+                ml.ColorsOff = p.Pos - modeStart; ml.ColorCount = cols;
                 p.Skip(cols * 4L);
+                d.ModeData.Add(p.Slice(modeStart));
+                d.ModeLayouts.Add(ml);
             }
 
             int zones = p.U16();
@@ -235,6 +257,16 @@ namespace RgbSync
         }
 
         public void SetCustomMode(int idx) { Send((uint)idx, RGBCONTROLLER_SETCUSTOMMODE, null); }
+
+        // Switch a device to one of its own modes, sending the mode back as OpenRGB described it.
+        public void UpdateMode(int idx, int mode, byte[] modeData)
+        {
+            byte[] d = new byte[8 + modeData.Length];
+            BitConverter.GetBytes((uint)d.Length).CopyTo(d, 0);
+            BitConverter.GetBytes(mode).CopyTo(d, 4);
+            Buffer.BlockCopy(modeData, 0, d, 8, modeData.Length);
+            Send((uint)idx, RGBCONTROLLER_UPDATEMODE, d);
+        }
 
         public void ResizeZone(int idx, int zone, int size)
         {
@@ -287,6 +319,17 @@ namespace RgbSync
         public Dictionary<int, int> ZoneSizes = new Dictionary<int, int>();
         // Color channel order per zone (index into Engine.OrderNames); for strips wired GRB etc.
         public Dictionary<int, int> ZoneOrder = new Dictionary<int, int>();
+        // How RGB Sync drives the device: 0 = automatic, 1 = Direct (custom) mode, 2 = the device's Static mode.
+        // Some controllers ignore Direct mode in some OpenRGB versions (ASRock Polychrome USB), but still take
+        // per-LED colours in Static mode.
+        public int DriveMode;
+        public static readonly string[] DriveModeNames = { "Automatic", "Direct", "Static" };
+
+        public static bool PrefersStatic(string name, string location, int type)
+        {
+            return type == 0 && name.StartsWith("ASRock", StringComparison.OrdinalIgnoreCase)
+                && location.StartsWith("HID", StringComparison.OrdinalIgnoreCase);
+        }
     }
 
     class Settings
@@ -362,6 +405,8 @@ namespace RgbSync
                                         if (kv.Length == 2 && int.TryParse(kv[0], out zi) && int.TryParse(kv[1], out zo) && zi >= 0 && zo >= 0 && zo < 6)
                                             d.ZoneOrder[zi] = zo;
                                     }
+                                if (parts.Length >= 10 && int.TryParse(parts[9], out g) && g >= 0 && g < DeviceSlot.DriveModeNames.Length)
+                                    d.DriveMode = g;
                                 s.Devices.Add(d);
                             }
                             break;
@@ -392,7 +437,8 @@ namespace RgbSync
                         sb.AppendLine("device=" + (d.Enabled ? 1 : 0) + "\t" + (d.Reverse ? 1 : 0) + "\t" + d.Name + "\t" + d.Key
                             + "\t" + d.GainR + "\t" + d.GainG + "\t" + d.GainB
                             + "\t" + string.Join(",", d.ZoneSizes.Select(z => z.Key + ":" + z.Value))
-                            + "\t" + string.Join(",", d.ZoneOrder.Select(z => z.Key + ":" + z.Value)));
+                            + "\t" + string.Join(",", d.ZoneOrder.Select(z => z.Key + ":" + z.Value))
+                            + "\t" + d.DriveMode);
                 File.WriteAllText(FilePath, sb.ToString());
             }
             catch { }
@@ -478,6 +524,12 @@ namespace RgbSync
         bool triedLaunch, askedToInstall;
         readonly Dictionary<int, byte[]> lastSent = new Dictionary<int, byte[]>();
         readonly Dictionary<int, double> lastSentAt = new Dictionary<int, double>();
+        // Devices driven in their Static mode: each update rewrites the mode on the controller,
+        // and doing that 30 times a second makes the LEDs flicker, so they get fewer updates.
+        readonly Dictionary<int, OrgbDevice> staticDriven = new Dictionary<int, OrgbDevice>();
+        // Which of its own modes (and at what speed) each Static-driven device was last put in.
+        readonly Dictionary<int, string> hwApplied = new Dictionary<int, string>();
+        public static double StaticInterval = 0.5;
 
         public Engine(Settings settings) { s = settings; }
 
@@ -689,10 +741,27 @@ namespace RgbSync
                     return;
                 }
             }
+            List<OrgbDevice> nowStatic = new List<OrgbDevice>();
             foreach (OrgbDevice d in devs)
-                if (d.LedCount > 0) c.SetCustomMode(d.Index);
+            {
+                if (d.LedCount == 0) continue;
+                int drive;
+                lock (s) drive = s.Devices.First(x => x.Index == d.Index).DriveMode;
+                bool useStatic = drive == 2 || (drive == 0 && DeviceSlot.PrefersStatic(d.Name, d.Location, d.Type));
+                int st = d.FindMode("Static");
+                if (useStatic && st >= 0)
+                {
+                    Log("Using " + d.Name + "'s Static mode instead of Direct");
+                    c.UpdateMode(d.Index, st, d.ModeData[st]);
+                    nowStatic.Add(d);
+                }
+                else c.SetCustomMode(d.Index);
+            }
             lastSent.Clear();
             lastSentAt.Clear();
+            staticDriven.Clear();
+            hwApplied.Clear();
+            foreach (OrgbDevice d in nowStatic) { staticDriven[d.Index] = d; hwApplied[d.Index] = "Static"; }
 
             StringBuilder sb = new StringBuilder("Found " + devs.Count + " device(s):");
             foreach (OrgbDevice d in devs)
@@ -799,15 +868,89 @@ namespace RgbSync
                 }
                 before += d.Leds;
 
+                OrgbDevice hw;
+                bool isStatic = staticDriven.TryGetValue(d.Index, out hw);
+                if (isStatic)
+                {
+                    // Streaming colours to a device in Static mode makes it blink on every update, so for
+                    // animated effects let the device run its own matching effect, which it does smoothly.
+                    string want = HardwareModeFor(hw, white ? Effects.Static : s.Effect);
+                    if (want != "Static")
+                    {
+                        ApplyHardwareMode(c, hw, want, gr, gg, gb, gamma, orders);
+                        continue;
+                    }
+                    ApplyHardwareMode(c, hw, "Static", gr, gg, gb, gamma, orders);
+                }
+
                 byte[] prev; double at;
                 bool same = lastSent.TryGetValue(d.Index, out prev) && prev.SequenceEqual(rgb);
-                bool stale = !lastSentAt.TryGetValue(d.Index, out at) || time - at > 2;
-                if (!same || stale)
+                bool stale = !lastSentAt.TryGetValue(d.Index, out at) || (time - at > 2 && !isStatic);
+                bool tooSoon = isStatic && lastSentAt.TryGetValue(d.Index, out at) && time - at < StaticInterval;
+                if ((!same || stale) && !tooSoon)
                 {
                     c.UpdateLeds(d.Index, rgb);
                     lastSent[d.Index] = rgb;
                     lastSentAt[d.Index] = time;
                 }
+            }
+        }
+
+        // The device's own mode that matches an effect, or "Static" when it has none.
+        static string HardwareModeFor(OrgbDevice d, int effect)
+        {
+            string[] wanted;
+            switch (effect)
+            {
+                case Effects.Rainbow: wanted = new[] { "Rainbow", "Rainbow Wave", "Wave", "Spectrum Cycle" }; break;
+                case Effects.Spectrum: wanted = new[] { "Spectrum Cycle", "Color Cycle", "Rainbow" }; break;
+                case Effects.Breathing: wanted = new[] { "Breathing" }; break;
+                default: return "Static";
+            }
+            foreach (string w in wanted) if (d.FindMode(w) >= 0) return d.ModeNames[d.FindMode(w)];
+            return "Static";
+        }
+
+        static void PutU32(byte[] a, int off, int v) { if (off >= 0 && off + 4 <= a.Length) BitConverter.GetBytes(v).CopyTo(a, off); }
+
+        // Put a Static-driven device in one of its own modes, with RGB Sync's speed, brightness and colour.
+        void ApplyHardwareMode(OpenRgbClient c, OrgbDevice d, string name, int gr, int gg, int gb, bool gamma, int[] orders)
+        {
+            int mi = d.FindMode(name);
+            if (mi < 0) return;
+            ModeLayout ml = d.ModeLayouts[mi];
+            double sp = s.Speed / 100.0, bri = s.Brightness / 100.0;
+            int speed = (int)Math.Round(ml.SpeedMin + (ml.SpeedMax - ml.SpeedMin) * sp);
+            int bright = (int)Math.Round(ml.BrightMin + (ml.BrightMax - ml.BrightMin) * bri);
+            Color col = s.Color;
+            byte r = Correct(col.R, gr, gamma), g = Correct(col.G, gg, gamma), b = Correct(col.B, gb, gamma);
+            string key = name == "Static" ? "Static"
+                : name + "|" + speed + "|" + bright + (name == "Breathing" ? "|" + r + "," + g + "," + b : "");
+            string cur;
+            if (hwApplied.TryGetValue(d.Index, out cur) && cur == key) return;
+
+            byte[] m = (byte[])d.ModeData[mi].Clone();
+            if (name != "Static")
+            {
+                if (ml.SpeedMin != ml.SpeedMax) PutU32(m, ml.SpeedOff, speed);
+                if (ml.BrightMin != ml.BrightMax) PutU32(m, ml.BrightOff, bright);
+                for (int i = 0; i < ml.ColorCount; i++)
+                {
+                    int o = ml.ColorsOff + i * 4;
+                    m[o] = r; m[o + 1] = g; m[o + 2] = b; m[o + 3] = 0;
+                }
+            }
+            c.UpdateMode(d.Index, mi, m);
+            hwApplied[d.Index] = key;
+            lastSent.Remove(d.Index);   // colours get sent again for Static / Breathing
+
+            // Breathing and similar modes on these boards take their colour from the LEDs.
+            if (name == "Breathing")
+            {
+                byte[] rgb = new byte[d.LedCount * 3];
+                for (int i = 0; i < d.LedCount; i++)
+                    Put(rgb, i * 3, orders == null || i >= orders.Length ? 0 : orders[i], (byte)Math.Round(r * bri), (byte)Math.Round(g * bri), (byte)Math.Round(b * bri));
+                c.UpdateLeds(d.Index, rgb);
             }
         }
     }
@@ -1678,7 +1821,19 @@ namespace RgbSync
                     y += 32;
                 }
 
-                y += 12;
+                y += 8;
+                f.Controls.Add(new Label { Text = "Control mode", Location = new Point(16, y + 3), Size = new Size(194, 22) });
+                ComboBox dm = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Location = new Point(214, y), Width = 170, FlatStyle = FlatStyle.Flat, BackColor = Panel2, ForeColor = Fg };
+                dm.Items.AddRange(DeviceSlot.DriveModeNames);
+                lock (s) dm.SelectedIndex = d.DriveMode;
+                f.Controls.Add(dm);
+                y += 28;
+                f.Controls.Add(new Label
+                {
+                    Text = "If this device stays dark, try Static. Automatic uses Static for ASRock motherboards, Direct for everything else.",
+                    Location = new Point(16, y), Size = new Size(428, 34), ForeColor = Dim
+                });
+                y += 40;
                 Button cancel = new Button { Text = "Cancel", Location = new Point(270, y), Size = new Size(84, 30), DialogResult = DialogResult.Cancel };
                 StyleButton(cancel, false);
                 Button apply = new Button { Text = "Apply", Location = new Point(360, y), Size = new Size(84, 30), DialogResult = DialogResult.OK };
@@ -1692,6 +1847,7 @@ namespace RgbSync
                 if (f.ShowDialog(this) != DialogResult.OK) return;
                 lock (s)
                 {
+                    d.DriveMode = dm.SelectedIndex;
                     foreach (var kv in inputs)
                         d.ZoneSizes[kv.Key] = (int)kv.Value.Value;
                     foreach (var kv in orderInputs)
