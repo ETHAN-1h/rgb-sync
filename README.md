@@ -6,7 +6,7 @@ It drives the hardware through [OpenRGB](https://openrgb.org), so it works with 
 
 ## Download
 
-Get **`RgbSync.exe`** from the [latest release](../../releases/latest) (under *Assets* — not the "Source code" links). No installer: put it in a folder of its own and run it. Settings are saved next to the exe.
+Get **`RgbSync-<version>-Windows.exe`** (for example `RgbSync-1.2.1-Windows.exe`) from the [latest release](../../releases/latest), under *Assets* — not the "Source code" links. No installer: put it in a folder of its own and run it. Settings are saved next to the exe, whatever the file is called.
 
 Windows may say "Windows protected your PC" because the exe isn't code-signed: click **More info → Run anyway**.
 

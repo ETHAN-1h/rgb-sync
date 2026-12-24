@@ -1,5 +1,5 @@
 # Publishes a new version: sets the version number, builds, commits, tags, pushes
-# and creates a GitHub release with RgbSync.exe attached.
+# and creates a GitHub release with the exe attached as RgbSync-<version>-Windows.exe.
 #   .\release.ps1 -Version 1.1.0
 param([Parameter(Mandatory = $true)][string]$Version)
 $ErrorActionPreference = 'Stop'
@@ -55,7 +55,10 @@ Invoke-Git push origin "v$Version"
 
 $notesFile = Join-Path $env:TEMP "rgbsync-notes-$Version.md"
 [IO.File]::WriteAllText($notesFile, $notes, (New-Object Text.UTF8Encoding $false))
-gh release create "v$Version" "RgbSync.exe" --title "RGB Sync v$Version" --notes-file $notesFile
+# Upload with the version in the file name, so the Releases page shows which version each download is
+$asset = Join-Path $env:TEMP "RgbSync-$Version-Windows.exe"
+Copy-Item (Join-Path $PSScriptRoot 'RgbSync.exe') $asset -Force
+gh release create "v$Version" $asset --title "RGB Sync v$Version" --notes-file $notesFile
 if ($LASTEXITCODE -ne 0) { throw "gh release create failed" }
-Remove-Item $notesFile
+Remove-Item $notesFile, $asset
 Write-Host "Released v$Version"
