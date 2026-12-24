@@ -324,6 +324,10 @@ namespace RgbSync
         // per-LED colours in Static mode.
         public int DriveMode;
         public static readonly string[] DriveModeNames = { "Automatic", "Direct", "Static" };
+        // A device can have its own effect and colour instead of following the main one.
+        public bool Own;
+        public int Effect = 1;
+        public Color Color = Color.FromArgb(0, 0, 255);
 
         public static bool PrefersStatic(string name, string location, int type)
         {
@@ -407,6 +411,13 @@ namespace RgbSync
                                     }
                                 if (parts.Length >= 10 && int.TryParse(parts[9], out g) && g >= 0 && g < DeviceSlot.DriveModeNames.Length)
                                     d.DriveMode = g;
+                                if (parts.Length >= 13)
+                                {
+                                    d.Own = parts[10] == "1";
+                                    if (int.TryParse(parts[11], out g)) d.Effect = Clamp(g, 0, Effects.Names.Length - 1);
+                                    if (int.TryParse(parts[12], NumberStyles.HexNumber, CultureInfo.InvariantCulture, out g))
+                                        d.Color = Color.FromArgb((g >> 16) & 255, (g >> 8) & 255, g & 255);
+                                }
                                 s.Devices.Add(d);
                             }
                             break;
@@ -423,7 +434,7 @@ namespace RgbSync
             {
                 StringBuilder sb = new StringBuilder();
                 sb.AppendLine("effect=" + Effect);
-                sb.AppendLine("color=" + ((Color.R << 16) | (Color.G << 8) | Color.B).ToString("X6"));
+                sb.AppendLine("color=" + Hex(Color));
                 sb.AppendLine("brightness=" + Brightness);
                 sb.AppendLine("speed=" + Speed);
                 sb.AppendLine("waves=" + WaveCount);
@@ -438,13 +449,24 @@ namespace RgbSync
                             + "\t" + d.GainR + "\t" + d.GainG + "\t" + d.GainB
                             + "\t" + string.Join(",", d.ZoneSizes.Select(z => z.Key + ":" + z.Value))
                             + "\t" + string.Join(",", d.ZoneOrder.Select(z => z.Key + ":" + z.Value))
-                            + "\t" + d.DriveMode);
+                            + "\t" + d.DriveMode
+                            + "\t" + (d.Own ? 1 : 0) + "\t" + d.Effect + "\t" + Hex(d.Color));
                 File.WriteAllText(FilePath, sb.ToString());
             }
             catch { }
         }
 
         static int Clamp(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
+        static string Hex(Color c) { return ((c.R << 16) | (c.G << 8) | c.B).ToString("X6"); }
+
+        // The effect and colour a device is showing: its own, or the main ones.
+        public int EffectOf(DeviceSlot d) { lock (this) return d.Own ? d.Effect : Effect; }
+        public Color ColorOf(DeviceSlot d) { lock (this) return d.Own ? d.Color : Color; }
+        public bool AnyAnimated()
+        {
+            lock (this)
+                return Effects.IsAnimated(Effect) || Devices.Any(d => d.Own && d.Enabled && Effects.IsAnimated(d.Effect));
+        }
     }
 
     // ------------------------------------------------------------------
@@ -474,11 +496,12 @@ namespace RgbSync
 
         static int To8(double x) { int v = (int)Math.Round(x * 255); return v < 0 ? 0 : v > 255 ? 255 : v; }
 
-        public static Color At(Settings s, double t, double time)
+        public static Color At(Settings s, double t, double time) { return At(s, s.Effect, s.Color, t, time); }
+
+        public static Color At(Settings s, int effect, Color c, double t, double time)
         {
             double sp = s.Speed / 100.0, r = 0, g = 0, b = 0;
-            Color c = s.Color;
-            switch (s.Effect)
+            switch (effect)
             {
                 case Static:
                     r = c.R / 255.0; g = c.G / 255.0; b = c.B / 255.0;
@@ -604,7 +627,7 @@ namespace RgbSync
                     Nap(2000);
                     continue;
                 }
-                Thread.Sleep(Effects.IsAnimated(s.Effect) ? 33 : 100);
+                Thread.Sleep(s.AnyAnimated() ? 33 : 100);
             }
             if (c != null) c.Dispose();
         }
@@ -857,12 +880,14 @@ namespace RgbSync
                 int gr, gg, gb;
                 lock (s) { gr = d.GainR; gg = d.GainG; gb = d.GainB; }
                 int[] orders = LedOrders(d);
+                int effect = s.EffectOf(d);
+                Color color = s.ColorOf(d);
                 byte[] rgb = new byte[d.Leds * 3];
                 for (int i = 0; i < d.Leds; i++)
                 {
                     Color col = white
                         ? Color.FromArgb(whiteLevel, whiteLevel, whiteLevel)
-                        : Effects.At(s, Position(s, active, k, before, total, i), time);
+                        : Effects.At(s, effect, color, Position(s, active, k, before, total, i), time);
                     Put(rgb, i * 3, orders == null ? 0 : orders[i],
                         Correct(col.R, gr, gamma), Correct(col.G, gg, gamma), Correct(col.B, gb, gamma));
                 }
@@ -874,13 +899,13 @@ namespace RgbSync
                 {
                     // Streaming colours to a device in Static mode makes it blink on every update, so for
                     // animated effects let the device run its own matching effect, which it does smoothly.
-                    string want = HardwareModeFor(hw, white ? Effects.Static : s.Effect);
+                    string want = HardwareModeFor(hw, white ? Effects.Static : effect);
                     if (want != "Static")
                     {
-                        ApplyHardwareMode(c, hw, want, gr, gg, gb, gamma, orders);
+                        ApplyHardwareMode(c, hw, want, color, gr, gg, gb, gamma, orders);
                         continue;
                     }
-                    ApplyHardwareMode(c, hw, "Static", gr, gg, gb, gamma, orders);
+                    ApplyHardwareMode(c, hw, "Static", color, gr, gg, gb, gamma, orders);
                 }
 
                 byte[] prev; double at;
@@ -914,7 +939,7 @@ namespace RgbSync
         static void PutU32(byte[] a, int off, int v) { if (off >= 0 && off + 4 <= a.Length) BitConverter.GetBytes(v).CopyTo(a, off); }
 
         // Put a Static-driven device in one of its own modes, with RGB Sync's speed, brightness and colour.
-        void ApplyHardwareMode(OpenRgbClient c, OrgbDevice d, string name, int gr, int gg, int gb, bool gamma, int[] orders)
+        void ApplyHardwareMode(OpenRgbClient c, OrgbDevice d, string name, Color col, int gr, int gg, int gb, bool gamma, int[] orders)
         {
             int mi = d.FindMode(name);
             if (mi < 0) return;
@@ -922,7 +947,6 @@ namespace RgbSync
             double sp = s.Speed / 100.0, bri = s.Brightness / 100.0;
             int speed = (int)Math.Round(ml.SpeedMin + (ml.SpeedMax - ml.SpeedMin) * sp);
             int bright = (int)Math.Round(ml.BrightMin + (ml.BrightMax - ml.BrightMin) * bri);
-            Color col = s.Color;
             byte r = Correct(col.R, gr, gamma), g = Correct(col.G, gg, gamma), b = Correct(col.B, gb, gamma);
             string key = name == "Static" ? "Static"
                 : name + "|" + speed + "|" + bright + (name == "Breathing" ? "|" + r + "," + g + "," + b : "");
@@ -1256,8 +1280,31 @@ namespace RgbSync
     {
         public Settings S;
         public int Columns = 5, MinRows = 5;
-        public DeviceSlot Selected;
+        public DeviceSlot Selected;                                         // the tile clicked last
+        public readonly HashSet<DeviceSlot> Picked = new HashSet<DeviceSlot>();  // every selected tile
         public event Action SelectionChanged, ToggleRequested;
+
+        public bool AllPicked { get { List<DeviceSlot> all = Slots(); return all.Count > 0 && all.All(Picked.Contains); } }
+
+        public void SelectAll(bool all)
+        {
+            Picked.Clear();
+            if (all) foreach (DeviceSlot d in Slots()) Picked.Add(d);
+            Selected = all ? Slots().FirstOrDefault() : null;
+            Changed();
+        }
+
+        // Drop tiles that are no longer in the list.
+        public void Prune()
+        {
+            List<DeviceSlot> all = Slots();
+            Picked.RemoveWhere(d => !all.Contains(d));
+            if (Selected != null && !Picked.Contains(Selected)) Selected = Picked.FirstOrDefault();
+        }
+
+        void Changed() { Invalidate(); Action h = SelectionChanged; if (h != null) h(); }
+
+        public static readonly string[] EffectCaptions = { "Static", "Rainbow", "Cycle", "Breathe", "Off" };
 
         public DeviceGrid() { DoubleBuffered = true; ResizeRedraw = true; }
 
@@ -1287,7 +1334,9 @@ namespace RgbSync
             for (int k = 0; k < active.Count; k++)
             {
                 Color[] cols = new Color[active[k].Leds];
-                for (int i = 0; i < cols.Length; i++) cols[i] = Effects.At(S, Engine.Position(S, active, k, before, total, i), time);
+                                int eff = S.EffectOf(active[k]);
+                Color col = S.ColorOf(active[k]);
+                for (int i = 0; i < cols.Length; i++) cols[i] = Effects.At(S, eff, col, Engine.Position(S, active, k, before, total, i), time);
                 live[active[k]] = cols;
                 before += active[k].Leds;
             }
@@ -1327,10 +1376,11 @@ namespace RgbSync
                     TextRenderer.DrawText(g, d.Name, Font, body, on ? Theme.Fg : Theme.Dim,
                         TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.WordBreak | TextFormatFlags.EndEllipsis);
                     string sub = !connected ? "not connected" : !d.Enabled ? "OFF" : d.Leds + " LEDs" + (d.Reverse ? "  ⇄" : "");
+                    if (d.Own && on) sub = "own " + EffectCaptions[Math.Max(0, Math.Min(EffectCaptions.Length - 1, d.Effect))] + (d.Reverse ? "  ⇄" : "");
                     TextRenderer.DrawText(g, sub, small, new Rectangle(r.X, r.Bottom - 20, r.Width, 18), !d.Enabled && connected ? Color.FromArgb(200, 70, 70) : Theme.Dim,
                         TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
 
-                    if (d == Selected)
+                    if (Picked.Contains(d))
                         using (Pen p = new Pen(Color.White, 2)) g.DrawRectangle(p, r.X + 1, r.Y + 1, r.Width - 2, r.Height - 2);
                 }
         }
@@ -1346,9 +1396,20 @@ namespace RgbSync
         protected override void OnMouseDown(MouseEventArgs e)
         {
             base.OnMouseDown(e);
-            Selected = HitTest(e.Location);
-            Invalidate();
-            Action h = SelectionChanged; if (h != null) h();
+            DeviceSlot d = HitTest(e.Location);
+            bool ctrl = (ModifierKeys & (Keys.Control | Keys.Shift)) != 0;
+            if (d == null)
+            {
+                if (ctrl) return;
+                Picked.Clear(); Selected = null;
+            }
+            else if (ctrl)
+            {
+                if (Picked.Remove(d)) { if (Selected == d) Selected = Picked.FirstOrDefault(); }
+                else { Picked.Add(d); Selected = d; }
+            }
+            else { Picked.Clear(); Picked.Add(d); Selected = d; }
+            Changed();
         }
 
         protected override void OnMouseDoubleClick(MouseEventArgs e)
@@ -1382,7 +1443,10 @@ namespace RgbSync
         Fader briFader, speedFader, waveFader;
         CheckBox revBox, equalBox, autostartBox;
         DeviceGrid grid;
-        List<IconButton> deviceTools = new List<IconButton>();
+        List<IconButton> deviceTools = new List<IconButton>(), oneDeviceTools = new List<IconButton>();
+        IconButton selectAllButton;
+        Label editingLabel;
+        Color shownColor;
         NotifyIcon tray;
 
         public MainForm(Settings settings, bool hidden)
@@ -1434,10 +1498,13 @@ namespace RgbSync
 
             colorBox = new Label { Location = new Point(16, 504), Size = new Size(110, 18), BorderStyle = BorderStyle.None };
             Controls.Add(colorBox);
-            rgbLabel = Lbl("", 142, 502, 270);
+            rgbLabel = Lbl("", 134, 502, 112);
+            editingLabel = Lbl("", 246, 502, 178);
+            editingLabel.TextAlign = ContentAlignment.TopRight;
+            editingLabel.AutoEllipsis = true;
 
             // ---- effects row ----
-            string[] effNames = { "Static", "Rainbow", "Cycle", "Breathe", "Off" };
+            string[] effNames = DeviceGrid.EffectCaptions;
             effectButtons = new IconButton[effNames.Length];
             for (int i = 0; i < effNames.Length; i++)
             {
@@ -1449,7 +1516,7 @@ namespace RgbSync
             }
             effectButtons[Effects.Static].Painter = (g, r) =>
             {
-                using (SolidBrush br = new SolidBrush(s.Color)) g.FillRectangle(br, r.X + 4, r.Y + 4, r.Width - 8, r.Height - 8);
+                using (SolidBrush br = new SolidBrush(shownColor)) g.FillRectangle(br, r.X + 4, r.Y + 4, r.Width - 8, r.Height - 8);
                 g.DrawRectangle(Pens.Gray, r.X + 4, r.Y + 4, r.Width - 8, r.Height - 8);
             };
             effectButtons[Effects.Rainbow].Painter = (g, r) =>
@@ -1478,7 +1545,7 @@ namespace RgbSync
                 for (int k = 3; k >= 1; k--)
                 {
                     int inset = 4 + (3 - k) * r.Width / 8;
-                    using (SolidBrush br = new SolidBrush(Color.FromArgb(70 * (4 - k), s.Color)))
+                    using (SolidBrush br = new SolidBrush(Color.FromArgb(70 * (4 - k), shownColor)))
                         g.FillEllipse(br, r.X + inset, r.Y + inset, r.Width - 2 * inset, r.Height - 2 * inset);
                 }
             };
@@ -1499,20 +1566,22 @@ namespace RgbSync
             equalBox.CheckedChanged += delegate { s.EqualDeviceSize = equalBox.Checked; s.Save(); };
 
             // ---- devices: toolbar + tile grid ----
-            Tool("", "←", "Earlier", 0, true).Click += delegate { MoveSelected(-1); };
-            Tool("", "→", "Later", 1, true).Click += delegate { MoveSelected(1); };
-            Tool("", "⇄", "Flip", 2, true).Click += delegate { Flip(); };
-            Tool("", "⏻", "On / Off", 3, true).Click += delegate { ToggleSelected(); };
-            Tool("", "◐", "Calibrate", 4, true).Click += delegate { Calibrate(); };
-            Tool("", "#", "LED setup", 5, true).Click += delegate { EditLedCounts(); };
-            Tool("", "↻", "Rescan", 6, false).Click += delegate { engine.Rescan(); };
-            Tool("", "✕", "Forget", 7, false).Click += delegate { ForgetMissing(); };
+            selectAllButton = Tool("\uE8B3", "☑", "Select all", 0, 0);
+            selectAllButton.Click += delegate { grid.SelectAll(!grid.AllPicked); };
+            Tool("", "←", "Earlier", 1, 2).Click += delegate { MoveSelected(-1); };
+            Tool("", "→", "Later", 2, 2).Click += delegate { MoveSelected(1); };
+            Tool("", "⇄", "Flip", 3, 1).Click += delegate { Flip(); };
+            Tool("", "⏻", "On / Off", 4, 1).Click += delegate { ToggleSelected(); };
+            Tool("", "◐", "Calibrate", 5, 2).Click += delegate { Calibrate(); };
+            Tool("", "#", "LED setup", 6, 2).Click += delegate { EditLedCounts(); };
+            Tool("", "↻", "Rescan", 7, 0).Click += delegate { engine.Rescan(); };
+            Tool("", "✕", "Forget", 8, 0).Click += delegate { ForgetMissing(); };
 
             grid = new DeviceGrid { S = s, Location = new Point(512, 116), Size = new Size(476, 500), BackColor = Bg };
-            grid.SelectionChanged += UpdateTools;
+            grid.SelectionChanged += delegate { UpdateTools(); ShowCurrent(); };
             grid.ToggleRequested += ToggleSelected;
             Controls.Add(grid);
-            Label hint = Lbl("Tiles are in wave order: the rainbow travels 1 → 2 → 3 … around your case. Click a tile to select it, double-click to turn it on or off. The strip on each tile shows its LEDs live.", 512, 622, 476);
+            Label hint = Lbl("Click a tile, then pick an effect or colour to give that device its own (Ctrl+click picks several). Select all, then an effect, puts every device back on one effect. Double-click turns a tile on or off. Tiles are in wave order: 1 → 2 → 3 …", 512, 622, 476);
             hint.ForeColor = Dim;
             hint.Height = 48;
 
@@ -1539,8 +1608,6 @@ namespace RgbSync
             engine.DevicesChanged += () => Ui(RefreshList);
             engine.OpenRgbMissing += () => Ui(OfferOpenRgbInstall);
             ShowPicker(true);
-            ShowColor();
-            SetEffect(s.Effect);
             RefreshList();
 
             if (startHidden) { WindowState = FormWindowState.Minimized; ShowInTaskbar = false; }
@@ -1601,45 +1668,98 @@ namespace RgbSync
             tabPresets.Selected = !wheelTab;
         }
 
-        void SetColor(Color c, bool moveWheel)
+        // The devices the effect and colour controls change, or null for the main effect: that is when
+        // no tile is selected (devices with their own effect keep it) or every tile is (they all rejoin it).
+        List<DeviceSlot> Targets()
         {
-            s.Color = Color.FromArgb(c.R, c.G, c.B);
-            if (moveWheel) wheel.SetColor(s.Color);
-            if (s.Effect != Effects.Static && s.Effect != Effects.Breathing) SetEffect(Effects.Static);
-            ShowColor();
+            List<DeviceSlot> all;
+            lock (s) all = s.Devices.ToList();
+            List<DeviceSlot> picked = all.Where(grid.Picked.Contains).ToList();
+            return picked.Count == 0 || picked.Count == all.Count ? null : picked;
+        }
+
+        static bool TakesColor(int effect) { return effect == Effects.Static || effect == Effects.Breathing; }
+
+        // Change the main effect/colour, or the selected devices' own, then show the result.
+        void Change(Action<DeviceSlot> own, Action main)
+        {
+            List<DeviceSlot> targets = Targets();
+            lock (s)
+            {
+                if (targets == null)
+                {
+                    main();
+                    if (grid.AllPicked) foreach (DeviceSlot d in s.Devices) d.Own = false;
+                }
+                else
+                    foreach (DeviceSlot d in targets)
+                    {
+                        if (!d.Own) { d.Own = true; d.Effect = s.Effect; d.Color = s.Color; }
+                        own(d);
+                    }
+            }
+            ShowCurrent();
+            grid.Invalidate();
             s.Save();
         }
 
-        void ShowColor()
+        void SetColor(Color c, bool moveWheel)
         {
-            wheel.SetColor(s.Color);
-            colorBox.BackColor = s.Color;
-            rgbLabel.Text = "R: " + s.Color.R + "     G: " + s.Color.G + "     B: " + s.Color.B;
-            effectButtons[Effects.Static].Invalidate();
-            effectButtons[Effects.Breathing].Invalidate();
+            c = Color.FromArgb(c.R, c.G, c.B);
+            Change(d => { d.Color = c; if (!TakesColor(d.Effect)) d.Effect = Effects.Static; },
+                   () => { s.Color = c; if (!TakesColor(s.Effect)) s.Effect = Effects.Static; });
         }
 
         void SetEffect(int effect)
         {
-            s.Effect = effect;
+            Change(d => d.Effect = effect, () => s.Effect = effect);
+        }
+
+        // Show the effect and colour of what is selected.
+        void ShowCurrent()
+        {
+            List<DeviceSlot> targets = Targets();
+            int effect;
+            if (targets == null)
+            {
+                lock (s) { effect = s.Effect; shownColor = s.Color; }
+                int own;
+                lock (s) own = s.Devices.Count(d => d.Own);
+                editingLabel.Text = grid.AllPicked ? "Editing: all devices"
+                    : own > 0 ? "Editing: main (" + own + " have own)" : "Editing: all devices";
+            }
+            else
+            {
+                DeviceSlot d = targets.Contains(grid.Selected) ? grid.Selected : targets[0];
+                effect = s.EffectOf(d);
+                shownColor = s.ColorOf(d);
+                editingLabel.Text = "Editing: " + (targets.Count == 1 ? d.Name : targets.Count + " devices");
+            }
+            editingLabel.ForeColor = targets == null ? Dim : Color.White;
+            wheel.SetColor(shownColor);
+            colorBox.BackColor = shownColor;
+            rgbLabel.Text = "R: " + shownColor.R + "   G: " + shownColor.G + "   B: " + shownColor.B;
             for (int i = 0; i < effectButtons.Length; i++) effectButtons[i].Selected = i == effect;
+            effectButtons[Effects.Static].Invalidate();
+            effectButtons[Effects.Breathing].Invalidate();
             speedFader.Enabled = Effects.IsAnimated(effect);
             waveFader.Enabled = revBox.Enabled = effect == Effects.Rainbow;
-            s.Save();
         }
 
         // ---- devices ----
         void RefreshList()
         {
-            if (grid.Selected != null)
-                lock (s) if (!s.Devices.Contains(grid.Selected)) grid.Selected = null;
+            grid.Prune();
             grid.Invalidate();
             UpdateTools();
+            ShowCurrent();
         }
 
         void UpdateTools()
         {
-            foreach (IconButton b in deviceTools) b.Enabled = grid.Selected != null;
+            foreach (IconButton b in deviceTools) b.Enabled = grid.Picked.Count > 0;
+            foreach (IconButton b in oneDeviceTools) b.Enabled = grid.Picked.Count == 1;
+            selectAllButton.Selected = grid.AllPicked;
         }
 
         void MoveSelected(int delta)
@@ -1658,18 +1778,21 @@ namespace RgbSync
 
         void Flip()
         {
-            DeviceSlot d = grid.Selected;
-            if (d == null) return;
-            lock (s) d.Reverse = !d.Reverse;
+            if (grid.Picked.Count == 0) return;
+            lock (s) foreach (DeviceSlot d in grid.Picked) d.Reverse = !d.Reverse;
             grid.Invalidate();
             s.Save();
         }
 
         void ToggleSelected()
         {
-            DeviceSlot d = grid.Selected;
-            if (d == null) return;
-            lock (s) d.Enabled = !d.Enabled;
+            if (grid.Picked.Count == 0) return;
+            // if any picked tile is off, turn them all on; otherwise turn them all off
+            lock (s)
+            {
+                bool on = grid.Picked.Any(d => !d.Enabled);
+                foreach (DeviceSlot d in grid.Picked) d.Enabled = on;
+            }
             grid.Invalidate();
             s.Save();
         }
@@ -1952,12 +2075,14 @@ namespace RgbSync
             return t;
         }
 
-        IconButton Tool(string glyph, string fallback, string caption, int slot, bool needsDevice)
+        // needs: 0 = always usable, 1 = needs a selected tile, 2 = needs exactly one selected tile
+        IconButton Tool(string glyph, string fallback, string caption, int slot, int needs)
         {
             IconButton b = new IconButton { Glyph = glyph, FallbackGlyph = fallback, Caption = caption, BackColor = Bg,
-                                            Location = new Point(512 + slot * 60, 46), Size = new Size(58, 62) };
+                                            Location = new Point(512 + slot * 53, 46), Size = new Size(51, 62) };
             Controls.Add(b);
-            if (needsDevice) deviceTools.Add(b);
+            if (needs == 1) deviceTools.Add(b);
+            if (needs == 2) oneDeviceTools.Add(b);
             return b;
         }
 

@@ -26,6 +26,7 @@ The window is laid out like a lighting console: colour on the left, devices on t
 - **Colour** — pick on the **Wheel** (click or drag) or from the **Presets** tiles. The tall fader next to the wheel is brightness.
 - **Effects** — Static, Rainbow, Cycle, Breathe or Off, with **Speed** and **Rainbows** faders underneath.
 - **Devices** — each device is a numbered tile, and the strip across its top shows its LEDs live. The rainbow wave travels through the tiles in number order, so use **Earlier / Later** to put them in the order they sit around your case, and **Flip** if one runs backwards. Double-click a tile (or use **On / Off**) to leave a device alone.
+- **One colour per device** — click a tile (Ctrl+click for several), then pick an effect or colour: only those devices change. **Select all** and pick an effect to put every device back on the same one.
 - **LED setup** — fan and ARGB channels can't detect what's plugged in. Set the total number of LEDs on each channel (e.g. Corsair SP Elite = 8 per fan, LL = 16, QL = 34). If red and green look swapped on a strip, set its color order to **GRB**.
 - **Calibrate** — shows white everywhere so you can tone down a channel on a device whose white looks tinted.
 - **Color correction** — on by default; makes the LEDs match the colors you pick on screen.

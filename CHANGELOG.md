@@ -2,6 +2,17 @@
 
 Version numbers follow [Semantic Versioning](https://semver.org): MAJOR.MINOR.PATCH.
 
+## [1.3.0] - 2026-12-25
+
+Each device can now have its own effect and colour.
+
+- **Click a tile, then pick an effect or colour** to set just that device, e.g. the graphics card on blue and the motherboard on red. Tiles with their own setting say "own Static" (or whichever effect) under the name.
+- **Ctrl+click** picks several tiles at once, so they can share their own effect.
+- New **Select all** button at the start of the device toolbar. With every tile selected, an effect or colour puts all devices back on one effect, the same as before.
+- With no tile selected, the controls change the main effect that every device without its own setting follows. A label under the colour wheel says what you are editing.
+- Flip and On / Off work on every selected tile.
+- Release downloads now have the version in the file name, e.g. `RgbSync-1.3.0-Windows.exe`.
+
 ## [1.2.1] - 2026-12-16
 
 - **Fixes the motherboard lights staying dark on ASRock boards.** The current OpenRGB ignores the colour-streaming mode (Direct) on ASRock's USB RGB controller, so RGB Sync now drives ASRock motherboards through their Static mode instead.
